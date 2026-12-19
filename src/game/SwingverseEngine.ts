@@ -1,0 +1,1457 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { SwingAudio } from './audio';
+import { buildCheckpointBeacons, buildCityScene, type CityVisuals } from './cityBuilder';
+import {
+  BUILTIN_COURSES,
+  SKY_PRESETS,
+  createCustomCourse,
+  generateCityBuildings,
+  getDhakaNeighborhoodName,
+  loadBestTimes,
+  saveBestTime,
+  worldToLatLng,
+} from './courses';
+import {
+  computeForwardDir,
+  computeRightDir,
+  createInitialPlayerState,
+  stepPlayerSimulation,
+  vecLength,
+} from './physics';
+import {
+  addXpAndCoins,
+  equipSkin as applyEquipSkin,
+  getBoundaryLockNotice,
+  getUnlockedMilestone,
+  getUnlockedRadiusM,
+  getXpForNextLevel,
+  loadPlayerProgress,
+  purchaseSkin as applyPurchaseSkin,
+  savePlayerProgress,
+} from './progression';
+import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
+import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
+import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
+import type {
+  BuildingBox,
+  Checkpoint,
+  CourseDefinition,
+  CourseId,
+  GamePhase,
+  GraphicsQuality,
+  HudSnapshot,
+  InputSnapshot,
+  PlayerProgress,
+  PlayerSimState,
+  RunSummary,
+  SkinId,
+  SkyPresetId,
+} from './types';
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  scale: number;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (hud: HudSnapshot) => void;
+  onCourseComplete: (summary: RunSummary) => void;
+  onPhaseRequest: (phase: GamePhase) => void;
+}
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class SwingverseEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private envTexture: THREE.Texture | null = null;
+  private skyTexture: THREE.CanvasTexture | null = null;
+
+  private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+
+  private buildings: BuildingBox[];
+  private cityVisuals: CityVisuals;
+  private traffic: DhakaTrafficSystem;
+  private spiderMan: SpiderManRig;
+  private shadowDisc: THREE.Mesh;
+
+  // Dynamic glowing twin-strand web line + luminous 3D beam + anchor spark
+  private webLineA: THREE.Line;
+  private webLineB: THREE.Line;
+  private webBeam: THREE.Mesh;
+  private webPosA: Float32Array;
+  private webPosB: Float32Array;
+  private anchorRing: THREE.Mesh;
+
+  // Checkpoint beacons
+  private checkpointRoot: THREE.Group;
+  private checkpointCleanup: (() => void) | null = null;
+  private checkpointGroups: THREE.Group[] = [];
+
+  // Pooled particle InstancedMesh (zero GC)
+  private particleMesh: THREE.InstancedMesh;
+  private particles: ParticleSlot[] = [];
+  private particleCursor = 0;
+
+  // Audio
+  public audio: SwingAudio;
+
+  // Simulation state
+  private phase: GamePhase = 'title';
+  private skyPresetId: SkyPresetId = 'day';
+  private graphicsQuality: GraphicsQuality = 'high';
+  private course: CourseDefinition = BUILTIN_COURSES.freeroam;
+  private customCheckpoints: Checkpoint[] = [];
+  private playerProgress: PlayerProgress = loadPlayerProgress();
+  private unlockedRadiusM = getUnlockedRadiusM(this.playerProgress.level);
+  private player: PlayerSimState;
+  private activeCheckpointIndex = 0;
+  private raceElapsedSec = 0;
+  private raceStarted = false;
+  private simTime = 0;
+  private hitstopTimer = 0;
+  private actionBanner: string | null = null;
+  private actionBannerTimer = 0;
+  private xpGainText: string | null = null;
+  private xpGainTimer = 0;
+  private coinGainText: string | null = null;
+  private coinGainTimer = 0;
+  private metroRaceCooldown = 0;
+  private wallRunXpAccum = 0;
+
+  // 360° Camera & Pointer Lock state
+  private camPos = new THREE.Vector3();
+  private camTarget = new THREE.Vector3();
+  private camPitch = 0.14;
+  private titleHeroSpin = 0;
+  private titleHeroSpinTarget = 0;
+  private isDraggingCamera = false;
+  private pointerLocked = false;
+  private ignoreNextPointerUnlock = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  // Input tracking (keyboard + analog mobile joystick + touch actions)
+  private keysHeld = new Set<string>();
+  private justPressed = new Set<string>();
+  private justReleased = new Set<string>();
+  private touchMoveAxisX = 0;
+  private touchMoveAxisZ = 0;
+  private touchSwingHeld = false;
+  private touchSprintHeld = false;
+  private touchDiveHeld = false;
+
+  // Loop & lifecycle
+  private frameId = 0;
+  private lastNow = 0;
+  private lastHudEmit = 0;
+  private disposed = false;
+
+  // Reusable scratch vectors
+  private readonly _v1 = new THREE.Vector3();
+  private readonly _v2 = new THREE.Vector3();
+  private readonly _v3 = new THREE.Vector3();
+  private readonly _up = new THREE.Vector3(0, 1, 0);
+  private readonly _dummy = new THREE.Object3D();
+  private readonly _zeroScale = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.audio = new SwingAudio();
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    const width = Math.max(container.clientWidth || window.innerWidth, 320);
+    const height = Math.max(container.clientHeight || window.innerHeight, 240);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.setAttribute('data-testid', 'spiderverse-canvas');
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+
+    // RoomEnvironment via PMREMGenerator for rich specular reflections on Dhaka glass & Spider-Man suit
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envTexture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.4, 3000);
+
+    // Warm Golden-Hour / Sunset / Daylight Dhaka Lighting Rig
+    const preset = SKY_PRESETS[this.skyPresetId];
+    this.hemiLight = new THREE.HemisphereLight(
+      preset.hemiSkyColor,
+      preset.hemiGroundColor,
+      preset.hemiIntensity,
+    );
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(preset.keyLightColor, preset.keyLightIntensity);
+    this.keyLight.position.set(-240, 260, -140);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.width = 1024;
+    this.keyLight.shadow.mapSize.height = 1024;
+    this.keyLight.shadow.camera.near = 20;
+    this.keyLight.shadow.camera.far = 520;
+    const d = 140;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(preset.rimLightColor, 0.95);
+    this.rimLight.position.set(180, 195, 160);
+    this.scene.add(this.rimLight);
+
+    // Dhaka City World (Shewrapara Center, Begum Rokeya Sarani, 60-70 Story Skyscrapers, MRT-6 Viaduct)
+    this.buildings = generateCityBuildings();
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.cityVisuals = buildCityScene(this.buildings, maxAniso);
+    this.cityVisuals.setUnlockedRadius(this.unlockedRadiusM, this.playerProgress.level);
+    this.scene.add(this.cityVisuals.group);
+
+    // Lively Bangladeshi Street Traffic along Begum Rokeya Sarani
+    this.traffic = createDhakaTrafficSystem();
+    this.scene.add(this.traffic.group);
+
+    // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood
+    this.applySkyPreset(this.skyPresetId);
+
+    // Sculpted Articulated 5-Skin Athletic Hero Rig + Grounding Contact Shadow Disc
+    this.spiderMan = createSpiderManRig(this.playerProgress.equippedSkinId);
+    this.scene.add(this.spiderMan.root);
+
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: createContactShadowTexture(),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.56,
+    });
+    this.shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(1.85, 20), shadowMat);
+    this.shadowDisc.rotation.x = -Math.PI / 2;
+    this.scene.add(this.shadowDisc);
+
+    // Crisp Glowing Twin-Strand Web Line + 3D Core Silk Beam
+    const segs = 14;
+    this.webPosA = new Float32Array((segs + 1) * 3);
+    this.webPosB = new Float32Array((segs + 1) * 3);
+    const geoA = new THREE.BufferGeometry();
+    geoA.setAttribute('position', new THREE.BufferAttribute(this.webPosA, 3));
+    const geoB = new THREE.BufferGeometry();
+    geoB.setAttribute('position', new THREE.BufferAttribute(this.webPosB, 3));
+
+    const matA = new THREE.LineBasicMaterial({ color: 0xf8fcff });
+    const matB = new THREE.LineBasicMaterial({
+      color: 0xd6efff,
+      transparent: true,
+      opacity: 0.78,
+    });
+    this.webLineA = new THREE.Line(geoA, matA);
+    this.webLineB = new THREE.Line(geoB, matB);
+    this.webLineA.frustumCulled = false;
+    this.webLineB.frustumCulled = false;
+    this.webLineA.visible = false;
+    this.webLineB.visible = false;
+
+    const beamGeo = new THREE.CylinderGeometry(0.11, 0.075, 1, 6);
+    const beamMat = new THREE.MeshBasicMaterial({ color: 0xf4fbff });
+    this.webBeam = new THREE.Mesh(beamGeo, beamMat);
+    this.webBeam.frustumCulled = false;
+    this.webBeam.visible = false;
+    this.scene.add(this.webLineA, this.webLineB, this.webBeam);
+
+    this.anchorRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.4, 0.22, 8, 18),
+      new THREE.MeshBasicMaterial({ color: 0xe8f7ff }),
+    );
+    this.anchorRing.visible = false;
+    this.scene.add(this.anchorRing);
+
+    // Checkpoint beacons container
+    this.checkpointRoot = new THREE.Group();
+    this.scene.add(this.checkpointRoot);
+
+    // Pooled particle burst InstancedMesh
+    const maxParticles = 84;
+    const pGeo = new THREE.OctahedronGeometry(0.35, 0);
+    const pMat = new THREE.MeshBasicMaterial({
+      color: 0xffe4b8,
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, maxParticles);
+    this.particleMesh.frustumCulled = false;
+    for (let i = 0; i < maxParticles; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.5,
+        scale: 1,
+      });
+      this.particleMesh.setMatrixAt(i, this._zeroScale);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+
+    // Initialize Spider-Man on Shewrapara Rooftop Overlook facing Begum Rokeya Sarani & MRT Line 6
+    this.player = createInitialPlayerState(this.course.startPos, this.course.startYaw, this.unlockedRadiusM);
+    this.rebuildCourseBeacons();
+    this.syncTitleCameraInstant();
+    this.emitHud(true);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.lastNow = performance.now();
+    this.tick();
+  }
+
+  private awardRewards(xpAmount: number, coinAmount: number, reason: string): void {
+    if (xpAmount <= 0 && coinAmount <= 0) return;
+    const prevLevel = this.playerProgress.level;
+    const prevRadius = this.unlockedRadiusM;
+    let nextProg = addXpAndCoins(this.playerProgress, xpAmount, coinAmount);
+
+    // Level-up bonus coins!
+    if (nextProg.level > prevLevel) {
+      const levelUps = nextProg.level - prevLevel;
+      nextProg = addXpAndCoins(nextProg, 0, levelUps * 100);
+    }
+
+    this.playerProgress = nextProg;
+    savePlayerProgress(this.playerProgress);
+
+    if (xpAmount > 0) {
+      this.xpGainText = `+${xpAmount} XP · ${reason}`;
+      this.xpGainTimer = 2.1;
+    }
+    if (coinAmount > 0) {
+      this.coinGainText = `+${coinAmount} COINS`;
+      this.coinGainTimer = 2.1;
+    }
+
+    const nextRadius = getUnlockedRadiusM(this.playerProgress.level);
+    if (nextRadius > prevRadius) {
+      this.unlockedRadiusM = nextRadius;
+      this.cityVisuals.setUnlockedRadius(this.unlockedRadiusM, this.playerProgress.level);
+      const milestone = getUnlockedMilestone(this.playerProgress.level);
+      this.actionBanner = `LEVEL ${this.playerProgress.level} UNLOCKED · ${milestone.northUnlock.toUpperCase()} & ${milestone.southUnlock.toUpperCase()}`;
+      this.actionBannerTimer = 4.2;
+      this.audio.playCourseComplete();
+    } else if (this.playerProgress.level > prevLevel) {
+      this.actionBanner = `LEVEL UP · LEVEL ${this.playerProgress.level} (+100 COINS)`;
+      this.actionBannerTimer = 2.6;
+      this.audio.playCheckpoint(this.playerProgress.level);
+    }
+    this.emitHud(true);
+  }
+
+  public getProgress(): PlayerProgress {
+    return this.playerProgress;
+  }
+
+  public previewSkin(skinId: SkinId): void {
+    this.spiderMan.setSkin(skinId);
+  }
+
+  public buySkin(skinId: SkinId): { progress: PlayerProgress; purchased: boolean } {
+    const result = applyPurchaseSkin(this.playerProgress, skinId);
+    if (result.purchased) {
+      this.playerProgress = result.progress;
+      savePlayerProgress(this.playerProgress);
+      this.spiderMan.setSkin(this.playerProgress.equippedSkinId);
+      this.audio.playCourseComplete();
+      this.emitHud(true);
+    }
+    return result;
+  }
+
+  public equipSkin(skinId: SkinId): PlayerProgress {
+    this.playerProgress = applyEquipSkin(this.playerProgress, skinId);
+    savePlayerProgress(this.playerProgress);
+    this.spiderMan.setSkin(this.playerProgress.equippedSkinId);
+    this.audio.playCheckpoint(2);
+    this.emitHud(true);
+    return this.playerProgress;
+  }
+
+  public rotateTitleHero(deltaRad: number): void {
+    this.titleHeroSpinTarget += deltaRad;
+  }
+
+  /**
+   * Automatically engages 360° desktop mouse Pointer Lock (called on PLAY NOW / Resume).
+   */
+  public requestPointerLock(): void {
+    try {
+      const el = this.renderer.domElement;
+      if (document.pointerLockElement !== el && typeof el.requestPointerLock === 'function') {
+        const res = el.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            // Silently fall back to drag-to-look if browser blocks Pointer Lock
+          });
+        }
+      }
+    } catch {
+      // Ignore in restricted environments
+    }
+  }
+
+  public exitPointerLock(): void {
+    try {
+      if (document.pointerLockElement === this.renderer.domElement) {
+        this.ignoreNextPointerUnlock = true;
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  public setPhase(nextPhase: GamePhase): void {
+    const prevPhase = this.phase;
+    this.phase = nextPhase;
+    this.updateCheckpointMaterials();
+    if (nextPhase === 'playing') {
+      this.audio.unlock();
+      this.clearInputs();
+      if (prevPhase === 'title') {
+        this.player.characterYaw = this.player.yaw;
+      }
+      this.camPitch = 0.12;
+      this.syncCameraInstant();
+    } else {
+      this.clearInputs();
+      this.audio.updateWind(0, false);
+      if (nextPhase === 'title') {
+        this.syncTitleCameraInstant();
+      }
+      this.exitPointerLock();
+    }
+  }
+
+  public setCourse(courseId: CourseId): void {
+    if (courseId === 'custom') {
+      this.course = createCustomCourse(this.customCheckpoints);
+    } else {
+      this.course = BUILTIN_COURSES[courseId];
+    }
+    this.restartRun();
+  }
+
+  public restartRun(): void {
+    this.player = createInitialPlayerState(this.course.startPos, this.course.startYaw, this.unlockedRadiusM);
+    this.activeCheckpointIndex = 0;
+    this.raceElapsedSec = 0;
+    this.raceStarted = false;
+    this.camPitch = 0.12;
+    this.actionBanner =
+      this.course.checkpoints.length > 0
+        ? this.course.name.toUpperCase()
+        : 'SHEWRAPARA · BEGUM ROKEYA SARANI';
+    this.actionBannerTimer = 2.2;
+    this.rebuildCourseBeacons();
+    this.syncCameraInstant();
+    this.emitHud(true);
+  }
+
+  public setSkyPreset(skyId: SkyPresetId): void {
+    this.skyPresetId = skyId;
+    this.applySkyPreset(skyId);
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    const maxDpr = this.isSoftwareGl
+      ? 1
+      : quality === 'high'
+        ? Math.min(window.devicePixelRatio, 1.5)
+        : quality === 'medium'
+          ? Math.min(window.devicePixelRatio, 1.25)
+          : 1;
+    this.renderer.setPixelRatio(maxDpr);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'low';
+    this.keyLight.castShadow = !this.isSoftwareGl && quality !== 'low';
+    this.camera.far = quality === 'high' ? 3000 : quality === 'medium' ? 2200 : 1500;
+    this.camera.updateProjectionMatrix();
+    this.traffic.setQuality(quality);
+  }
+
+  public getGraphicsQuality(): GraphicsQuality {
+    return this.graphicsQuality;
+  }
+
+  public placeCustomCheckpoint(): number {
+    if (this.customCheckpoints.length >= 20) return this.customCheckpoints.length;
+    const cp: Checkpoint = {
+      id: this.customCheckpoints.length + 1,
+      x: Math.round(this.player.pos.x),
+      y: Math.max(18, Math.round(this.player.pos.y + 4)),
+      z: Math.round(this.player.pos.z),
+      radius: 16,
+      label: `Dhaka Gate ${this.customCheckpoints.length + 1}`,
+    };
+    this.customCheckpoints = [...this.customCheckpoints, cp];
+    if (this.course.id === 'custom' || this.course.id === 'freeroam') {
+      this.rebuildCourseBeacons(this.customCheckpoints);
+    }
+    this.spawnBurst(cp.x, cp.y, cp.z, 12, 14);
+    this.audio.playCheckpoint(this.customCheckpoints.length);
+    this.actionBanner = `CHECKPOINT #${this.customCheckpoints.length} PLACED`;
+    this.actionBannerTimer = 1.6;
+    return this.customCheckpoints.length;
+  }
+
+  public clearCustomCheckpoints(): void {
+    this.customCheckpoints = [];
+    if (this.course.id === 'custom' || this.course.id === 'freeroam') {
+      this.rebuildCourseBeacons([]);
+    }
+  }
+
+  public getCustomCheckpointCount(): number {
+    return this.customCheckpoints.length;
+  }
+
+  public setTouchMoveAxis(x: number, z: number): void {
+    this.touchMoveAxisX = Math.max(-1, Math.min(1, x));
+    this.touchMoveAxisZ = Math.max(-1, Math.min(1, z));
+  }
+
+  public addTouchCameraDelta(dx: number, dy: number): void {
+    if (this.phase !== 'playing') return;
+    this.player.yaw -= dx * 0.0055;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.004, -0.58, 0.92);
+  }
+
+  public triggerTouchAction(
+    action:
+      | 'swingStart'
+      | 'swingEnd'
+      | 'jump'
+      | 'sprintStart'
+      | 'sprintEnd'
+      | 'diveStart'
+      | 'diveEnd'
+      | 'snap',
+  ): void {
+    this.audio.unlock();
+    if (action === 'swingStart') {
+      this.touchSwingHeld = true;
+      this.justPressed.add('KeyE');
+    } else if (action === 'swingEnd') {
+      this.touchSwingHeld = false;
+      this.justReleased.add('KeyE');
+    } else if (action === 'jump') {
+      this.justPressed.add('Space');
+    } else if (action === 'sprintStart') {
+      this.touchSprintHeld = true;
+    } else if (action === 'sprintEnd') {
+      this.touchSprintHeld = false;
+    } else if (action === 'diveStart') {
+      this.touchDiveHeld = true;
+    } else if (action === 'diveEnd') {
+      this.touchDiveHeld = false;
+    } else if (action === 'snap') {
+      this.justPressed.add('KeyF');
+    }
+  }
+
+  private applySkyPreset(skyId: SkyPresetId): void {
+    const preset = SKY_PRESETS[skyId];
+    if (this.skyTexture) this.skyTexture.dispose();
+    this.skyTexture = createPaintedSkyTexture(preset);
+    this.scene.background = this.skyTexture;
+    this.scene.fog = new THREE.FogExp2(preset.fogColor, preset.fogDensity);
+
+    this.keyLight.color.setHex(preset.keyLightColor);
+    this.keyLight.intensity = preset.keyLightIntensity;
+    this.hemiLight.color.setHex(preset.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
+    this.hemiLight.intensity = preset.hemiIntensity;
+    this.rimLight.color.setHex(preset.rimLightColor);
+
+    this.cityVisuals.applyLightingMood(preset);
+    this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
+  }
+
+  private rebuildCourseBeacons(overrideCheckpoints?: Checkpoint[]): void {
+    if (this.checkpointCleanup) {
+      this.checkpointCleanup();
+      this.checkpointCleanup = null;
+    }
+    const list = overrideCheckpoints ?? this.course.checkpoints;
+    if (list.length === 0) {
+      this.checkpointGroups = [];
+      return;
+    }
+    const built = buildCheckpointBeacons(list, this.checkpointRoot);
+    this.checkpointGroups = built.groups;
+    this.checkpointCleanup = built.dispose;
+    this.updateCheckpointMaterials();
+  }
+
+  private updateCheckpointMaterials(): void {
+    for (let i = 0; i < this.checkpointGroups.length; i++) {
+      const g = this.checkpointGroups[i];
+      const { outer, inner, core, activeMat, upcomingMat } = g.userData as {
+        outer: THREE.Mesh;
+        inner: THREE.Mesh;
+        core: THREE.Mesh;
+        activeMat: THREE.Material;
+        upcomingMat: THREE.Material;
+      };
+      const visible =
+        this.phase !== 'title' &&
+        i >= this.activeCheckpointIndex &&
+        i <= this.activeCheckpointIndex + 1;
+      g.visible = visible;
+      if (visible) {
+        const isCurrent = i === this.activeCheckpointIndex;
+        const mat = isCurrent ? activeMat : upcomingMat;
+        outer.material = mat;
+        inner.material = mat;
+        core.material = mat;
+        const s = isCurrent ? 1.12 : 0.74;
+        g.scale.set(s, s, s);
+      }
+    }
+  }
+
+  private clearInputs(): void {
+    this.keysHeld.clear();
+    this.justPressed.clear();
+    this.justReleased.clear();
+    this.touchMoveAxisX = 0;
+    this.touchMoveAxisZ = 0;
+    this.touchSwingHeld = false;
+    this.touchSprintHeld = false;
+    this.touchDiveHeld = false;
+    this.isDraggingCamera = false;
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+      if (this.phase === 'playing') e.preventDefault();
+    }
+    if (!this.keysHeld.has(e.code)) {
+      this.justPressed.add(e.code);
+    }
+    this.keysHeld.add(e.code);
+    if (this.phase === 'playing') {
+      this.audio.unlock();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keysHeld.delete(e.code);
+    this.justReleased.add(e.code);
+  };
+
+  private onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    const wasLocked = this.pointerLocked;
+    this.pointerLocked = locked;
+
+    // When the browser exits Pointer Lock via ESC during active gameplay, automatically pause!
+    if (wasLocked && !locked) {
+      if (this.ignoreNextPointerUnlock) {
+        this.ignoreNextPointerUnlock = false;
+      } else if (this.phase === 'playing') {
+        this.callbacks.onPhaseRequest('paused');
+      }
+    }
+    this.emitHud(true);
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (this.phase !== 'playing') return;
+    if (e.target !== this.renderer.domElement) return;
+    this.audio.unlock();
+    if (e.pointerType === 'mouse' && e.button === 0) {
+      // Re-engage Pointer Lock on desktop canvas click if unlocked, AND enable drag fallback
+      if (document.pointerLockElement !== this.renderer.domElement) {
+        this.requestPointerLock();
+      }
+      this.isDraggingCamera = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.phase !== 'playing') return;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      // Full 360° smooth horizontal yaw & vertical pitch mouse look!
+      this.player.yaw -= e.movementX * 0.0028;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * 0.0022, -0.58, 0.92);
+      return;
+    }
+    if (!this.isDraggingCamera) return;
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    this.player.yaw -= dx * 0.0044;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0032, -0.58, 0.92);
+  };
+
+  private onPointerUp = (): void => {
+    this.isDraggingCamera = false;
+  };
+
+  private onBlur = (): void => {
+    this.clearInputs();
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.clearInputs();
+    }
+  };
+
+  private onResize = (): void => {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth || window.innerWidth, 320);
+    const height = Math.max(this.container.clientHeight || window.innerHeight, 240);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('resize', this.onResize);
+  }
+
+  private sampleInput(): InputSnapshot {
+    const snap: InputSnapshot = {
+      forward: this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp'),
+      backward: this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown'),
+      left: this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft'),
+      right: this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight'),
+      moveAxisX: this.touchMoveAxisX,
+      moveAxisZ: this.touchMoveAxisZ,
+      sprint:
+        this.keysHeld.has('ShiftLeft') ||
+        this.keysHeld.has('ShiftRight') ||
+        this.touchSprintHeld,
+      walk: this.keysHeld.has('KeyC'),
+      swingHeld: this.keysHeld.has('KeyE') || this.touchSwingHeld,
+      swingJustPressed: this.justPressed.has('KeyE'),
+      swingJustReleased: this.justReleased.has('KeyE'),
+      jumpHeld: this.keysHeld.has('Space'),
+      jumpJustPressed: this.justPressed.has('Space'),
+      diveHeld: this.keysHeld.has('KeyQ') || this.touchDiveHeld,
+      snapCameraJustPressed: this.justPressed.has('KeyF'),
+    };
+
+    // NOTE: A/D are pure camera-relative lateral movement & air-steering — never rotate cameraYaw!
+    this.justPressed.clear();
+    this.justReleased.clear();
+    return snap;
+  }
+
+  private spawnBurst(x: number, y: number, z: number, count: number, speed: number): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = (Math.random() - 0.35) * Math.PI;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.z = z;
+      p.vx = Math.cos(theta) * Math.cos(phi) * spd;
+      p.vy = Math.sin(phi) * spd + 3;
+      p.vz = Math.sin(theta) * Math.cos(phi) * spd;
+      p.life = 0;
+      p.maxLife = 0.32 + Math.random() * 0.36;
+      p.scale = 0.7 + Math.random() * 1.1;
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    let anyChanged = false;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      anyChanged = true;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        this.particleMesh.setMatrixAt(i, this._zeroScale);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vy -= 14 * dt;
+      const t = 1 - p.life / p.maxLife;
+      const s = p.scale * t;
+      this._dummy.position.set(p.x, p.y, p.z);
+      this._dummy.rotation.set(p.life * 6, p.life * 4, 0);
+      this._dummy.scale.set(s, s, s);
+      this._dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (anyChanged) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private updateWebVisuals(): void {
+    if (!this.player.swinging || !this.player.anchor) {
+      this.webLineA.visible = false;
+      this.webLineB.visible = false;
+      this.webBeam.visible = false;
+      this.anchorRing.visible = false;
+      return;
+    }
+
+    const handObj =
+      this.player.anchor.side < 0
+        ? this.spiderMan.leftHandTip
+        : this.spiderMan.rightHandTip;
+    handObj.getWorldPosition(this._v1);
+    const ap = this.player.anchor.point;
+    this._v2.set(ap.x, ap.y, ap.z);
+
+    this._v3.subVectors(this._v2, this._v1);
+    const len = this._v3.length();
+    if (len > 0.1) {
+      this.webBeam.position.copy(this._v1).addScaledVector(this._v3, 0.5);
+      this.webBeam.scale.set(1, len, 1);
+      this.webBeam.quaternion.setFromUnitVectors(this._up, this._v3.normalize());
+      this.webBeam.visible = true;
+    } else {
+      this.webBeam.visible = false;
+    }
+
+    const segs = 14;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const sag = Math.sin(t * Math.PI) * 0.95;
+      const wave = Math.sin(t * Math.PI * 3 + this.simTime * 14) * 0.22 * (1 - t);
+      const px = THREE.MathUtils.lerp(this._v1.x, this._v2.x, t) + wave;
+      const py = THREE.MathUtils.lerp(this._v1.y, this._v2.y, t) + sag;
+      const pz = THREE.MathUtils.lerp(this._v1.z, this._v2.z, t) - wave;
+
+      this.webPosA[i * 3] = px;
+      this.webPosA[i * 3 + 1] = py;
+      this.webPosA[i * 3 + 2] = pz;
+
+      const split = Math.sin(t * Math.PI) * 0.55;
+      this.webPosB[i * 3] = px + split;
+      this.webPosB[i * 3 + 1] = py + split * 0.42;
+      this.webPosB[i * 3 + 2] = pz - split * 0.55;
+    }
+
+    (this.webLineA.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.webLineB.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.webLineA.visible = true;
+    this.webLineB.visible = true;
+
+    this.anchorRing.position.set(ap.x, ap.y, ap.z);
+    this.anchorRing.lookAt(this.camera.position);
+    this.anchorRing.visible = true;
+  }
+
+  private syncTitleCameraInstant(): void {
+    // Dramatic 60-story Dhaka skyscraper rooftop 3/4 front-side hero shot:
+    // Hero stands flush on the right third of the screen showing front visor, chest emblem & boots,
+    // with towering 60-70 story Dhaka skyscrapers and elevated MRT-6 gliding far below!
+    const px = this.course.startPos.x;
+    const py = this.course.startPos.y;
+    const pz = this.course.startPos.z;
+    this.player.pos.x = px;
+    this.player.pos.y = py;
+    this.player.pos.z = pz;
+    this.player.grounded = true;
+    this.player.characterYaw = -0.42 + this.titleHeroSpin;
+
+    this.camPos.set(px - 3.6, py + 2.38, pz + 6.45);
+    this.camTarget.set(px - 1.95, py + 1.82, pz - 1.0);
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camTarget);
+    this.camera.fov = 48;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private syncCameraInstant(): void {
+    const fwd = computeForwardDir(this.player.yaw);
+    const right = computeRightDir(this.player.yaw);
+    const dist = 7.4;
+    this.camPos.set(
+      this.player.pos.x - fwd.x * dist + right.x * 0.75,
+      this.player.pos.y + 3.6,
+      this.player.pos.z - fwd.z * dist + right.z * 0.75,
+    );
+    this.camTarget.set(
+      this.player.pos.x + fwd.x * 8 + right.x * 0.35,
+      this.player.pos.y + 2.6,
+      this.player.pos.z + fwd.z * 8 + right.z * 0.35,
+    );
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camTarget);
+  }
+
+  private updateCamera(dt: number): void {
+    if (this.phase === 'title') {
+      // Smoothly ease any Front/Back flip spin requested in Suit Shop
+      this.titleHeroSpin += (this.titleHeroSpinTarget - this.titleHeroSpin) * (1 - Math.exp(-8 * dt));
+      this.player.characterYaw = -0.36 + this.titleHeroSpin;
+
+      const px = this.course.startPos.x;
+      const py = this.course.startPos.y;
+      const pz = this.course.startPos.z;
+      const sway = Math.sin(this.simTime * 0.35);
+
+      const camX = px - 3.6 + sway * 0.32;
+      const camY = py + 2.38 + Math.cos(this.simTime * 0.28) * 0.14;
+      const camZ = pz + 6.45 + Math.cos(this.simTime * 0.35) * 0.25;
+
+      const focusX = px - 1.95 + sway * 0.12;
+      const focusY = py + 1.82;
+      const focusZ = pz - 1.0;
+
+      const k = 1 - Math.exp(-4.5 * dt);
+      this.camPos.lerp(this._v1.set(camX, camY, camZ), k);
+      this.camTarget.lerp(this._v2.set(focusX, focusY, focusZ), k);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camTarget);
+      if (Math.abs(this.camera.fov - 48) > 0.15) {
+        this.camera.fov += (48 - this.camera.fov) * k;
+        this.camera.updateProjectionMatrix();
+      }
+      return;
+    }
+
+    // True 360° Free-Orbit Heroic Third-Person Camera (orbits smoothly around idle character to view front face!)
+    const speed = vecLength(this.player.vel);
+    const speedNorm = Math.min(1, speed / 60);
+    const isIdleInspect = this.player.grounded && speed < 1.8 && !this.player.swinging;
+
+    const desiredYaw = this.player.yaw;
+    const dist = isIdleInspect
+      ? 6.4
+      : 7.0 + speedNorm * 3.1 + (this.player.swinging ? 1.9 : 0);
+    const cosPitch = Math.cos(this.camPitch);
+    const sinPitch = Math.sin(this.camPitch);
+    const horizDist = dist * cosPitch;
+    const vertOffset = (isIdleInspect ? 2.6 : 3.4) + dist * sinPitch - (this.player.diving ? 1.2 : 0);
+
+    const sinY = Math.sin(desiredYaw);
+    const cosY = Math.cos(desiredYaw);
+    const rightX = -cosY;
+    const rightZ = sinY;
+    const shoulderOffset = isIdleInspect ? 0.18 : this.player.swinging ? 0.55 : 0.85;
+
+    const minCamY = this.player.inWater ? Math.max(-5.2, this.player.pos.y + 1.2) : 1.5;
+    this._v1.set(
+      this.player.pos.x - sinY * horizDist + rightX * shoulderOffset,
+      Math.max(minCamY, this.player.pos.y + vertOffset),
+      this.player.pos.z - cosY * horizDist + rightZ * shoulderOffset,
+    );
+
+    const lookAhead = isIdleInspect ? 1.6 : 10.5 + speedNorm * 7;
+    const lookPitchY = -sinPitch * (isIdleInspect ? 2.4 : 6.2);
+    this._v2.set(
+      this.player.pos.x + sinY * lookAhead + rightX * (shoulderOffset * 0.4),
+      this.player.pos.y + (isIdleInspect ? 2.25 : 2.95) + lookPitchY + (this.player.swinging ? 1.2 : 0),
+      this.player.pos.z + cosY * lookAhead + rightZ * (shoulderOffset * 0.4),
+    );
+
+    const posAlpha = 1 - Math.exp(-12.5 * dt);
+    const lookAlpha = 1 - Math.exp(-15.5 * dt);
+    this.camPos.lerp(this._v1, posAlpha);
+    this.camTarget.lerp(this._v2, lookAlpha);
+
+    const shake = this.player.cameraTrauma * this.player.cameraTrauma * 0.48;
+    const sx = shake > 0.001 ? Math.sin(this.simTime * 57) * shake : 0;
+    const sy = shake > 0.001 ? Math.cos(this.simTime * 49) * shake : 0;
+
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.lookAt(this.camTarget);
+
+    // Dynamic FOV rush on fast swings & dives
+    const targetFov = 59 + speedNorm * 19 + (this.player.diving ? 6 : 0);
+    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6.8 * dt));
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private emitHud(force = false): void {
+    const now = performance.now();
+    if (!force && now - this.lastHudEmit < 95) return;
+    this.lastHudEmit = now;
+
+    const speedKmh = Math.round(vecLength(this.player.vel) * 3.6);
+    const altitudeM = Math.max(0, Math.round(this.player.pos.y));
+
+    const checkpoints = this.course.checkpoints;
+    const nextCp =
+      this.activeCheckpointIndex < checkpoints.length
+        ? checkpoints[this.activeCheckpointIndex]
+        : null;
+
+    let nextDist = 0;
+    let cpX: number | null = null;
+    let cpY: number | null = null;
+    let cpInFront = true;
+
+    if (nextCp) {
+      nextDist = Math.round(
+        Math.hypot(
+          nextCp.x - this.player.pos.x,
+          nextCp.y - this.player.pos.y,
+          nextCp.z - this.player.pos.z,
+        ),
+      );
+      this._v3.set(nextCp.x, nextCp.y, nextCp.z).project(this.camera);
+      cpInFront = this._v3.z >= -1 && this._v3.z <= 1;
+      if (cpInFront) {
+        cpX = (this._v3.x * 0.5 + 0.5) * 100;
+        cpY = (-this._v3.y * 0.5 + 0.5) * 100;
+      }
+    }
+
+    let anchorX: number | null = null;
+    let anchorY: number | null = null;
+    if (this.player.candidateAnchor) {
+      const p = this.player.candidateAnchor.point;
+      this._v3.set(p.x, p.y, p.z).project(this.camera);
+      if (this._v3.z >= -1 && this._v3.z <= 1) {
+        anchorX = (this._v3.x * 0.5 + 0.5) * 100;
+        anchorY = (-this._v3.y * 0.5 + 0.5) * 100;
+      }
+    }
+
+    const gps = worldToLatLng(this.player.pos.x, this.player.pos.z);
+    const bests = loadBestTimes();
+
+    this.callbacks.onHudUpdate({
+      speedKmh,
+      altitudeM: Math.round(this.player.pos.y),
+      swinging: this.player.swinging,
+      diving: this.player.diving,
+      inWater: this.player.inWater,
+      knockbackActive: this.player.knockbackTimer > 0,
+      wallClimbing: this.player.wallClimbing,
+      wallRunMode: this.player.wallRunMode,
+      grounded: this.player.grounded,
+      swingChain: this.player.swingChain,
+      checkpointIndex: this.activeCheckpointIndex,
+      totalCheckpoints: checkpoints.length,
+      nextCheckpointDist: nextDist,
+      elapsedSec: this.raceElapsedSec,
+      bestTimeSec: bests[this.course.id] ?? null,
+      topSpeedKmh: Math.round(this.player.topSpeedKmh),
+      hasCandidateAnchor: this.player.candidateAnchor !== null,
+      anchorScreenX: anchorX,
+      anchorScreenY: anchorY,
+      checkpointScreenX: cpX,
+      checkpointScreenY: cpY,
+      checkpointInFront: cpInFront,
+      playerX: this.player.pos.x,
+      playerZ: this.player.pos.z,
+      playerLat: gps.lat,
+      playerLng: gps.lng,
+      playerYaw: this.player.characterYaw,
+      distanceFromCenterM: Math.round(this.player.distanceFromCenter),
+      unlockedRadiusM: this.unlockedRadiusM,
+      nearBoundary: this.player.nearBoundary,
+      boundaryNotice: getBoundaryLockNotice(this.playerProgress.level),
+      neighborhoodLabel: getDhakaNeighborhoodName(this.player.pos.x, this.player.pos.z),
+      courseId: this.course.id,
+      courseName: this.course.name,
+      momentumNorm: Math.min(1, speedKmh / 190),
+      actionBanner: this.actionBannerTimer > 0 ? this.actionBanner : null,
+      pointerLocked: this.pointerLocked,
+      playerLevel: this.playerProgress.level,
+      playerXp: this.playerProgress.xp,
+      nextLevelXp: getXpForNextLevel(this.playerProgress.level),
+      playerCoins: this.playerProgress.coins,
+      equippedSkinId: this.playerProgress.equippedSkinId,
+      xpGainText: this.xpGainTimer > 0 ? this.xpGainText : null,
+      coinGainText: this.coinGainTimer > 0 ? this.coinGainText : null,
+    });
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl && typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = window.setTimeout(cb, 80);
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const rawDt = (now - this.lastNow) / 1000;
+    this.lastNow = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this.simTime += dt;
+    if (this.actionBannerTimer > 0) {
+      this.actionBannerTimer = Math.max(0, this.actionBannerTimer - dt);
+    }
+    if (this.xpGainTimer > 0) {
+      this.xpGainTimer = Math.max(0, this.xpGainTimer - dt);
+    }
+    if (this.coinGainTimer > 0) {
+      this.coinGainTimer = Math.max(0, this.coinGainTimer - dt);
+    }
+    if (this.metroRaceCooldown > 0) {
+      this.metroRaceCooldown = Math.max(0, this.metroRaceCooldown - dt);
+    }
+
+    // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & street traffic!
+    this.cityVisuals.updateMetroTrains(dt, this.simTime);
+    this.traffic.update(this.player.pos.z, dt);
+
+    // Update dynamic circular Dhaka horizon boundary intensity based on proximity to unlocked radius
+    const boundaryWarningStart = Math.max(0, this.unlockedRadiusM - 540);
+    const boundaryAlpha = THREE.MathUtils.clamp(
+      (this.player.distanceFromCenter - boundaryWarningStart) /
+        Math.max(1, this.unlockedRadiusM - boundaryWarningStart),
+      0,
+      1,
+    );
+    this.cityVisuals.setBoundaryIntensity(boundaryAlpha, this.simTime);
+
+    // Animate glowing checkpoint rings
+    for (let i = 0; i < this.checkpointGroups.length; i++) {
+      const g = this.checkpointGroups[i];
+      if (!g.visible) continue;
+      g.rotation.y = this.simTime * 1.15 + i * 0.5;
+      const core = g.userData.core as THREE.Mesh;
+      if (core) {
+        core.rotation.x = this.simTime * 2.1;
+        core.rotation.z = this.simTime * 1.4;
+      }
+    }
+
+    if (this.phase === 'playing') {
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      } else {
+        const input = this.sampleInput();
+
+        if (
+          !this.raceStarted &&
+          this.course.checkpoints.length > 0 &&
+          (input.forward ||
+            input.moveAxisZ > 0.2 ||
+            input.swingHeld ||
+            input.jumpJustPressed ||
+            vecLength(this.player.vel) > 3)
+        ) {
+          this.raceStarted = true;
+        }
+        if (this.raceStarted && this.course.checkpoints.length > 0) {
+          this.raceElapsedSec += dt;
+        }
+
+        const events = stepPlayerSimulation(
+          this.player,
+          input,
+          this.buildings,
+          this.course.checkpoints,
+          this.activeCheckpointIndex,
+          this.simTime,
+          dt,
+          this.unlockedRadiusM,
+          this.traffic.getActiveVehicleColliders(),
+        );
+
+        if (events.swingStarted && this.player.anchor) {
+          this.audio.playWebFire();
+          const ap = this.player.anchor.point;
+          this.spawnBurst(ap.x, ap.y, ap.z, 10, 11);
+        }
+        if (events.swingReleased) {
+          this.audio.playSwingRelease();
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.4, this.player.pos.z, 8, 9);
+          const chainBonus = Math.min(20, this.player.swingChain * 2);
+          const coinReward = 15 + Math.min(30, this.player.swingChain * 4);
+          this.awardRewards(
+            10 + chainBonus,
+            coinReward,
+            this.player.swingChain > 1 ? `SWING ×${this.player.swingChain}` : 'WEB SWING',
+          );
+        }
+        if (events.jumped) {
+          this.audio.playJump(false);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y, this.player.pos.z, 6, 7);
+        }
+        if (events.zipped) {
+          this.audio.playJump(true);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.4, this.player.pos.z, 12, 13);
+          this.awardRewards(8, 10, 'AIR ZIP');
+        }
+        if (events.landed && events.landingImpact > 5) {
+          this.audio.playLanding(events.landingImpact);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.2, this.player.pos.z, 7, 8);
+        }
+        if (events.waterSplash) {
+          this.audio.playLanding(14);
+          this.spawnBurst(this.player.pos.x, 0.35, this.player.pos.z, 18, 12);
+          if (this.player.inWater) {
+            this.actionBanner = 'AGARGAON LAKE · PRESS SPACE OR E TO LAUNCH OUT';
+            this.actionBannerTimer = 2.4;
+          }
+        }
+        if (events.vehicleHit) {
+          this.audio.playLanding(16 + events.vehicleHitStrength * 22);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 14, 14);
+          this.actionBanner = 'TRAFFIC IMPACT!';
+          this.actionBannerTimer = 1.4;
+        }
+        if (events.boundaryClamped) {
+          this.actionBanner = getBoundaryLockNotice(this.playerProgress.level).toUpperCase();
+          this.actionBannerTimer = 2.2;
+        }
+
+        // Wall-run XP & Coins reward
+        if (this.player.wallClimbing) {
+          this.wallRunXpAccum += dt;
+          if (this.wallRunXpAccum >= 1.2) {
+            this.wallRunXpAccum = 0;
+            this.awardRewards(12, 15, 'WALL-RUN');
+          }
+        } else {
+          this.wallRunXpAccum = 0;
+        }
+
+        const spdKmh = vecLength(this.player.vel) * 3.6;
+        this.audio.updateWind(spdKmh, true);
+
+        // Award Metro Race XP & Coins when swinging/racing near a moving autonomous Dhaka Metro train
+        if (this.metroRaceCooldown <= 0 && spdKmh > 30) {
+          const trains = this.cityVisuals.getTrainWorldPositions();
+          for (let t = 0; t < trains.length; t++) {
+            const tr = trains[t];
+            if (tr.speed < 4) continue;
+            const d = Math.hypot(this.player.pos.x - tr.x, this.player.pos.y - tr.y, this.player.pos.z - tr.z);
+            if (d < 46) {
+              this.metroRaceCooldown = 3.5;
+              this.awardRewards(25, 40, 'METRO RACE');
+              break;
+            }
+          }
+        }
+
+        if (spdKmh > 78 && Math.random() < 0.45) {
+          this.spawnBurst(
+            this.player.pos.x + (Math.random() - 0.5) * 4,
+            this.player.pos.y + 1.5 + (Math.random() - 0.5) * 2,
+            this.player.pos.z + (Math.random() - 0.5) * 4,
+            1,
+            4,
+          );
+        }
+
+        if (events.checkpointHit) {
+          const hitCp = this.course.checkpoints[this.activeCheckpointIndex];
+          this.hitstopTimer = 0.04;
+          if (hitCp) {
+            this.spawnBurst(hitCp.x, hitCp.y, hitCp.z, 22, 19);
+          }
+          this.activeCheckpointIndex += 1;
+          this.updateCheckpointMaterials();
+
+          if (events.courseCompleted) {
+            this.awardRewards(150, 250, 'MRT-6 RUN CLEAR');
+            this.audio.playCourseComplete();
+            const { best, isNewRecord } = saveBestTime(this.course.id, this.raceElapsedSec);
+            this.phase = 'gameover';
+            this.exitPointerLock();
+            this.audio.updateWind(0, false);
+            this.emitHud(true);
+            this.callbacks.onCourseComplete({
+              courseId: this.course.id,
+              courseName: this.course.name,
+              clearTimeSec: this.raceElapsedSec,
+              bestTimeSec: best,
+              isNewRecord,
+              topSpeedKmh: Math.round(this.player.topSpeedKmh),
+              checkpointsHit: this.course.checkpoints.length,
+              totalCheckpoints: this.course.checkpoints.length,
+              parTimeSec: this.course.parTimeSec,
+            });
+          } else {
+            this.awardRewards(35, 50, 'GATE CLEARED');
+            this.audio.playCheckpoint(this.activeCheckpointIndex);
+            const nextLabel = this.course.checkpoints[this.activeCheckpointIndex]?.label;
+            this.actionBanner = nextLabel
+              ? `CHECKPOINT ${this.activeCheckpointIndex}/${this.course.checkpoints.length} · ${nextLabel.toUpperCase()}`
+              : `CHECKPOINT ${this.activeCheckpointIndex}/${this.course.checkpoints.length}`;
+            this.actionBannerTimer = 1.6;
+            this.emitHud(true);
+          }
+        }
+      }
+    }
+
+    // Update Spider-Man rig, rooftop/street contact shadow, web silk lines, particles & camera
+    this.spiderMan.updatePose(this.player, this.simTime, dt);
+    this.shadowDisc.visible = this.player.grounded;
+    if (this.player.grounded) {
+      this.shadowDisc.position.set(this.player.pos.x, this.player.pos.y + 0.06, this.player.pos.z);
+    }
+
+    // Keep shadow frustum centered near Spider-Man for crisp rooftop & street shadows anywhere in Dhaka
+    if (this.keyLight.castShadow) {
+      this.keyLight.position.set(
+        this.player.pos.x - 180,
+        this.player.pos.y + 130,
+        this.player.pos.z - 120,
+      );
+      this.keyLight.target.position.set(this.player.pos.x, this.player.pos.y, this.player.pos.z);
+      this.keyLight.target.updateMatrixWorld();
+    }
+
+    this.updateWebVisuals();
+    this.updateParticles(dt);
+    this.updateCamera(dt);
+
+    if (this.phase === 'playing') {
+      this.emitHud(false);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('resize', this.onResize);
+
+    this.exitPointerLock();
+
+    if (this.checkpointCleanup) this.checkpointCleanup();
+    this.cityVisuals.dispose();
+    this.traffic.dispose();
+    this.spiderMan.dispose();
+    this.audio.dispose();
+
+    if (this.envTexture) this.envTexture.dispose();
+    if (this.skyTexture) this.skyTexture.dispose();
+    this.webLineA.geometry.dispose();
+    (this.webLineA.material as THREE.Material).dispose();
+    this.webLineB.geometry.dispose();
+    (this.webLineB.material as THREE.Material).dispose();
+    this.webBeam.geometry.dispose();
+    (this.webBeam.material as THREE.Material).dispose();
+    this.anchorRing.geometry.dispose();
+    (this.anchorRing.material as THREE.Material).dispose();
+    this.shadowDisc.geometry.dispose();
+    (this.shadowDisc.material as THREE.Material).dispose();
+    this.particleMesh.geometry.dispose();
+    (this.particleMesh.material as THREE.Material).dispose();
+
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

@@ -1,0 +1,1718 @@
+import * as THREE from 'three';
+import { DEFAULT_SKIN_ID, getSkinById } from './skins';
+import type { PlayerSimState, SkinId } from './types';
+
+export interface SpiderManRig {
+  root: THREE.Group;
+  leftHandTip: THREE.Object3D;
+  rightHandTip: THREE.Object3D;
+  setSkin: (skinId: SkinId) => void;
+  getSkin: () => SkinId;
+  updatePose: (state: PlayerSimState, simTime: number, dt: number) => void;
+  dispose: () => void;
+}
+
+const HERO_SCALE = 1.92;
+
+interface SuitTextureBundle {
+  torsoMap: THREE.CanvasTexture;
+  torsoEmissive: THREE.CanvasTexture;
+  limbMap: THREE.CanvasTexture;
+  limbEmissive: THREE.CanvasTexture;
+}
+
+/**
+ * Generates crisp procedural canvas albedo + emissive textures tailored precisely to each of the
+ * 5 reference skins (Skyline Runner, Shadow Vector, Aero Striker, Eclipse Pulse, Solar Apex Armor).
+ */
+function createSuitTextures(skinId: SkinId): SuitTextureBundle {
+  const skin = getSkinById(skinId);
+
+  // --- Torso Canvas (512x512 wrapped cylinder: u=0.5 is Front +Z, u=0.0/1.0 is Back -Z) ---
+  const tCanvas = document.createElement('canvas');
+  tCanvas.width = 512;
+  tCanvas.height = 512;
+  const ctx = tCanvas.getContext('2d')!;
+
+  const teCanvas = document.createElement('canvas');
+  teCanvas.width = 512;
+  teCanvas.height = 512;
+  const ectx = teCanvas.getContext('2d')!;
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, 512, 512);
+
+  // Base suit color
+  ctx.fillStyle = skin.secondaryColor;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle athletic micro-weave / tactical carbon grain
+  ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+  ctx.lineWidth = 1;
+  for (let y = 0; y < 512; y += 10) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+
+  const drawFrontBack = (fn: (cx: number, isFront: boolean) => void) => {
+    fn(256, true); // Front (+Z in Three.js LatheGeometry / Cylinder UV)
+    fn(0, false); // Back seam left
+    fn(512, false); // Back seam right
+  };
+
+  if (skinId === 'skyline-runner') {
+    // Red upper chest & back V-yoke matching Reference 1
+    drawFrontBack((cx) => {
+      ctx.fillStyle = '#d9262e';
+      ctx.beginPath();
+      ctx.moveTo(cx - 115, 0);
+      ctx.lineTo(cx + 115, 0);
+      ctx.lineTo(cx + 84, 190);
+      ctx.lineTo(cx, 315);
+      ctx.lineTo(cx - 84, 190);
+      ctx.closePath();
+      ctx.fill();
+
+      // Sky-blue diagonal athletic side stripes bordering the V
+      ctx.strokeStyle = '#64b2f0';
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(cx - 98, 175);
+      ctx.lineTo(cx - 56, 330);
+      ctx.lineTo(cx - 46, 512);
+      ctx.moveTo(cx + 98, 175);
+      ctx.lineTo(cx + 56, 330);
+      ctx.lineTo(cx + 46, 512);
+      ctx.stroke();
+    });
+
+    // Crisp sky-blue waist belt band
+    ctx.fillStyle = '#64b2f0';
+    ctx.fillRect(0, 442, 512, 34);
+    ctx.fillStyle = '#182438';
+    ctx.fillRect(0, 440, 512, 5);
+    ctx.fillRect(0, 474, 512, 5);
+  } else if (skinId === 'shadow-vector') {
+    // Matte charcoal segmented tactical chest & crimson-red piping matching Reference 2
+    drawFrontBack((cx) => {
+      ctx.fillStyle = '#2a2f3a';
+      ctx.beginPath();
+      ctx.moveTo(cx - 95, 50);
+      ctx.lineTo(cx + 95, 50);
+      ctx.lineTo(cx + 76, 220);
+      ctx.lineTo(cx, 285);
+      ctx.lineTo(cx - 76, 220);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp crimson tactical seam piping
+      ctx.strokeStyle = '#e01e37';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(cx - 110, 45);
+      ctx.lineTo(cx - 75, 225);
+      ctx.lineTo(cx - 52, 430);
+      ctx.moveTo(cx + 110, 45);
+      ctx.lineTo(cx + 75, 225);
+      ctx.lineTo(cx + 52, 430);
+      ctx.stroke();
+
+      // Segmented abdominal armor ribs
+      ctx.strokeStyle = '#101319';
+      ctx.lineWidth = 6;
+      for (const ry of [285, 335, 385]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - 44, ry);
+        ctx.lineTo(cx, ry + 16);
+        ctx.lineTo(cx + 44, ry);
+        ctx.stroke();
+      }
+    });
+  } else if (skinId === 'aero-striker') {
+    // Crimson + cobalt + silver armor plates with glowing cyan Y-energy seams matching Reference 3
+    drawFrontBack((cx, isFront) => {
+      // Red sculpted upper torso armor
+      ctx.fillStyle = '#d4262d';
+      ctx.beginPath();
+      ctx.moveTo(cx - 112, 10);
+      ctx.lineTo(cx + 112, 10);
+      ctx.lineTo(cx + 88, 225);
+      ctx.lineTo(cx, 275);
+      ctx.lineTo(cx - 88, 225);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp silver-white hip/waist armor trim
+      ctx.fillStyle = '#dce5f0';
+      ctx.fillRect(cx - 120, 430, 240, 26);
+
+      // Glowing cyan-white energy lines on albedo & emissive map!
+      const drawGlowPath = (c: CanvasRenderingContext2D, stroke: string, width: number) => {
+        c.strokeStyle = stroke;
+        c.lineWidth = width;
+        c.lineCap = 'round';
+        c.beginPath();
+        if (isFront) {
+          c.moveTo(cx, 48);
+          c.lineTo(cx, 190);
+          c.moveTo(cx, 190);
+          c.lineTo(cx - 66, 245);
+          c.moveTo(cx, 190);
+          c.lineTo(cx + 66, 245);
+          c.moveTo(cx - 48, 270);
+          c.lineTo(cx - 34, 415);
+          c.moveTo(cx + 48, 270);
+          c.lineTo(cx + 34, 415);
+        } else {
+          c.moveTo(cx - 56, 95);
+          c.lineTo(cx - 18, 175);
+          c.lineTo(cx - 58, 255);
+          c.moveTo(cx + 56, 95);
+          c.lineTo(cx + 18, 175);
+          c.lineTo(cx + 58, 255);
+          c.moveTo(cx, 220);
+          c.lineTo(cx, 410);
+        }
+        c.stroke();
+      };
+      drawGlowPath(ctx, '#b8f4ff', 10);
+      drawGlowPath(ectx, '#7be8ff', 14);
+    });
+  } else if (skinId === 'eclipse-pulse') {
+    // Glossy obsidian kinetic armor with glowing electric-cyan energy veins matching Reference 4
+    drawFrontBack((cx, isFront) => {
+      ctx.fillStyle = '#1b2230';
+      ctx.beginPath();
+      ctx.moveTo(cx - 105, 35);
+      ctx.lineTo(cx + 105, 35);
+      ctx.lineTo(cx + 80, 240);
+      ctx.lineTo(cx, 300);
+      ctx.lineTo(cx - 80, 240);
+      ctx.closePath();
+      ctx.fill();
+
+      const drawPulseVeins = (c: CanvasRenderingContext2D, stroke: string, width: number) => {
+        c.strokeStyle = stroke;
+        c.lineWidth = width;
+        c.lineCap = 'round';
+        c.beginPath();
+        if (isFront) {
+          // Central chest core vertical pulse bar
+          c.moveTo(cx, 95);
+          c.lineTo(cx, 185);
+          // Shoulder & pec kinetic arcs
+          c.moveTo(cx - 98, 72);
+          c.lineTo(cx - 52, 165);
+          c.lineTo(cx - 84, 245);
+          c.moveTo(cx + 98, 72);
+          c.lineTo(cx + 52, 165);
+          c.lineTo(cx + 84, 245);
+          // Ab energy channels
+          c.moveTo(cx - 52, 265);
+          c.lineTo(cx - 28, 415);
+          c.moveTo(cx + 52, 265);
+          c.lineTo(cx + 28, 415);
+        } else {
+          // Iconic glowing cyan back X/wing veins + spine core
+          c.moveTo(cx - 82, 90);
+          c.lineTo(cx - 26, 185);
+          c.lineTo(cx - 64, 295);
+          c.moveTo(cx + 82, 90);
+          c.lineTo(cx + 26, 185);
+          c.lineTo(cx + 64, 295);
+          c.moveTo(cx, 200);
+          c.lineTo(cx, 390);
+        }
+        c.stroke();
+      };
+      drawPulseVeins(ctx, '#67f2ff', 9);
+      drawPulseVeins(ectx, '#2ee6ff', 15);
+    });
+  } else {
+    // Solar Apex Armor: Obsidian + brushed-gold nanotech armor plating & glowing amber ribs matching Reference 5
+    drawFrontBack((cx) => {
+      // Gold collarbone & side rib armor accents
+      ctx.fillStyle = '#e2b44b';
+      ctx.beginPath();
+      ctx.moveTo(cx - 115, 24);
+      ctx.lineTo(cx - 32, 85);
+      ctx.lineTo(cx - 75, 118);
+      ctx.lineTo(cx - 122, 65);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(cx + 115, 24);
+      ctx.lineTo(cx + 32, 85);
+      ctx.lineTo(cx + 75, 118);
+      ctx.lineTo(cx + 122, 65);
+      ctx.closePath();
+      ctx.fill();
+
+      // Gold oblique waist plates & belt
+      ctx.fillRect(cx - 110, 428, 220, 28);
+
+      // Radiant golden-amber energy seams on ribs
+      const drawGoldSeams = (c: CanvasRenderingContext2D, stroke: string, width: number) => {
+        c.strokeStyle = stroke;
+        c.lineWidth = width;
+        c.beginPath();
+        c.moveTo(cx - 62, 245);
+        c.lineTo(cx - 38, 395);
+        c.moveTo(cx + 62, 245);
+        c.lineTo(cx + 38, 395);
+        c.stroke();
+      };
+      drawGoldSeams(ctx, '#ffe285', 8);
+      drawGoldSeams(ectx, '#ffcf5c', 13);
+    });
+  }
+
+  // --- Limb Texture (256x256 with athletic/tactical side racing stripes & glowing energy veins) ---
+  const lCanvas = document.createElement('canvas');
+  lCanvas.width = 256;
+  lCanvas.height = 256;
+  const lctx = lCanvas.getContext('2d')!;
+
+  const leCanvas = document.createElement('canvas');
+  leCanvas.width = 256;
+  leCanvas.height = 256;
+  const lectx = leCanvas.getContext('2d')!;
+  lectx.fillStyle = '#000000';
+  lectx.fillRect(0, 0, 256, 256);
+
+  lctx.fillStyle = skin.secondaryColor;
+  lctx.fillRect(0, 0, 256, 256);
+
+  if (skinId === 'skyline-runner') {
+    lctx.fillStyle = '#64b2f0';
+    lctx.fillRect(108, 0, 40, 256);
+    lctx.fillStyle = '#142038';
+    lctx.fillRect(104, 0, 5, 256);
+    lctx.fillRect(147, 0, 5, 256);
+  } else if (skinId === 'shadow-vector') {
+    lctx.fillStyle = '#e01e37';
+    lctx.fillRect(120, 0, 14, 256);
+    lctx.fillStyle = '#2d333f';
+    lctx.fillRect(52, 0, 38, 256);
+  } else if (skinId === 'aero-striker') {
+    lctx.fillStyle = '#dce5f0';
+    lctx.fillRect(104, 18, 48, 210);
+    lctx.fillStyle = '#b8f4ff';
+    lctx.fillRect(123, 0, 10, 256);
+    lectx.fillStyle = '#7be8ff';
+    lectx.fillRect(121, 0, 14, 256);
+  } else if (skinId === 'eclipse-pulse') {
+    lctx.fillStyle = '#67f2ff';
+    lctx.fillRect(121, 0, 12, 256);
+    lectx.fillStyle = '#2ee6ff';
+    lectx.fillRect(118, 0, 18, 256);
+  } else {
+    // Solar Apex: brushed gold outer stripe + warm amber glow accent
+    lctx.fillStyle = '#e2b44b';
+    lctx.fillRect(98, 12, 58, 224);
+    lctx.fillStyle = '#ffe285';
+    lctx.fillRect(124, 30, 8, 190);
+    lectx.fillStyle = '#ffcf5c';
+    lectx.fillRect(122, 30, 12, 190);
+  }
+
+  const torsoMap = new THREE.CanvasTexture(tCanvas);
+  torsoMap.colorSpace = THREE.SRGBColorSpace;
+  const torsoEmissive = new THREE.CanvasTexture(teCanvas);
+  const limbMap = new THREE.CanvasTexture(lCanvas);
+  limbMap.colorSpace = THREE.SRGBColorSpace;
+  const limbEmissive = new THREE.CanvasTexture(leCanvas);
+
+  return { torsoMap, torsoEmissive, limbMap, limbEmissive };
+}
+
+interface AnatomicalSlice {
+  y: number;
+  rx: number;
+  rzFront: number;
+  rzBack: number;
+  zOffset?: number;
+  frontRidge?: number;
+  pecSplit?: number;
+}
+
+/**
+ * Builds a smooth, asymmetric, organically contoured anatomical loft mesh with seamless UV wrapping
+ * (u = 0.5 is exact Front +Z, u = 0 / 1 is exact Back -Z, v = 0..1 bottom-to-top).
+ * Eliminates robotic cylinders and disconnected spheres while keeping vertex counts ultra-light for 60 FPS!
+ */
+function createAnatomicalLoft(
+  slices: AnatomicalSlice[],
+  radialSegments = 22,
+): THREE.BufferGeometry {
+  const ringCount = slices.length;
+  const cols = radialSegments + 1;
+  const positions = new Float32Array(ringCount * cols * 3);
+  const uvs = new Float32Array(ringCount * cols * 2);
+  const indices: number[] = [];
+
+  const yMin = slices[0].y;
+  const yMax = slices[ringCount - 1].y;
+  const ySpan = Math.max(0.0001, yMax - yMin);
+
+  for (let r = 0; r < ringCount; r++) {
+    const s = slices[r];
+    const v = (s.y - yMin) / ySpan;
+    const zOff = s.zOffset ?? 0;
+    const frontRidge = s.frontRidge ?? 0;
+    const pecSplit = s.pecSplit ?? 0;
+
+    for (let c = 0; c <= radialSegments; c++) {
+      const u = c / radialSegments;
+      // u = 0 -> back (-Z), u = 0.25 -> left (-X), u = 0.5 -> front (+Z), u = 0.75 -> right (+X)
+      const angle = (u - 0.5) * Math.PI * 2;
+      const sinA = Math.sin(angle); // +1 right (+X), -1 left (-X)
+      const cosA = Math.cos(angle); // +1 front (+Z), -1 back (-Z)
+
+      let x = sinA * s.rx;
+      const rz = cosA >= 0 ? s.rzFront : s.rzBack;
+      let z = cosA * rz + zOff;
+
+      // Subtle brow/nose/chin crest along front face centerline
+      if (frontRidge !== 0 && cosA > 0) {
+        z += Math.pow(cosA, 5) * frontRidge;
+      }
+
+      // Subtle pectoral / sternum athletic contour on chest front
+      if (pecSplit !== 0 && cosA > 0.2) {
+        const chestLobe = Math.sin(Math.abs(sinA) * Math.PI) * cosA;
+        const sternumDip = Math.pow(cosA, 8) * 0.55;
+        z += (chestLobe - sternumDip) * pecSplit;
+      }
+
+      // Slightly square-off outer athletic deltoid/lat profile subtly where rx is wide
+      if (Math.abs(sinA) > 0.75 && cosA > -0.3) {
+        x *= 1.0 + 0.015 * Math.abs(sinA);
+      }
+
+      const idx = r * cols + c;
+      positions[idx * 3] = x;
+      positions[idx * 3 + 1] = s.y;
+      positions[idx * 3 + 2] = z;
+
+      uvs[idx * 2] = u;
+      uvs[idx * 2 + 1] = v;
+    }
+  }
+
+  for (let r = 0; r < ringCount - 1; r++) {
+    for (let c = 0; c < radialSegments; c++) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const d = (r + 1) * cols + c;
+      const e = d + 1;
+      indices.push(a, b, d);
+      indices.push(b, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpted V-tapered athletic human torso: seamless trapezius slope, broad sculpted chest/pecs,
+ * flared lats, narrow athletic waist, and clean hip blend.
+ */
+function createSculptedTorsoGeometry(): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -0.02, rx: 0.148, rzFront: 0.106, rzBack: 0.114 }, // blends into pelvis
+      { y: 0.05, rx: 0.144, rzFront: 0.104, rzBack: 0.104 }, // narrow athletic waist
+      { y: 0.14, rx: 0.156, rzFront: 0.114, rzBack: 0.110 }, // lower abs / obliques
+      { y: 0.25, rx: 0.184, rzFront: 0.128, rzBack: 0.124 }, // ribcage / lats flare
+      { y: 0.36, rx: 0.218, rzFront: 0.146, rzBack: 0.136, pecSplit: 0.016 }, // lower pecs / lats
+      { y: 0.44, rx: 0.232, rzFront: 0.144, rzBack: 0.136, pecSplit: 0.012 }, // broad athletic chest
+      { y: 0.505, rx: 0.212, rzFront: 0.122, rzBack: 0.124 }, // clavicle / deltoid blend
+      { y: 0.555, rx: 0.138, rzFront: 0.090, rzBack: 0.098 }, // muscular trapezius slope
+      { y: 0.59, rx: 0.082, rzFront: 0.074, rzBack: 0.078 }, // collar base
+    ],
+    24,
+  );
+}
+
+/**
+ * Sculpted anatomical pelvis & glute block that seamlessly wraps the upper thigh sockets (zero gap!).
+ */
+function createSculptedPelvisGeometry(): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -0.115, rx: 0.068, rzFront: 0.076, rzBack: 0.082 }, // inner crotch base
+      { y: -0.068, rx: 0.178, rzFront: 0.118, rzBack: 0.136 }, // sculpted glutes & hip socket wrap
+      { y: -0.01, rx: 0.172, rzFront: 0.115, rzBack: 0.128 }, // upper hip / iliac crest
+      { y: 0.055, rx: 0.150, rzFront: 0.106, rzBack: 0.108 }, // belt waist junction
+    ],
+    20,
+  );
+}
+
+/**
+ * Muscular anatomical neck connecting trapezius/collar seamlessly into the base of the skull.
+ */
+function createAnatomicalNeckGeometry(): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: 0.0, rx: 0.092, rzFront: 0.082, rzBack: 0.088 },
+      { y: 0.05, rx: 0.068, rzFront: 0.066, rzBack: 0.070 },
+      { y: 0.115, rx: 0.062, rzFront: 0.062, rzBack: 0.068 },
+      { y: 0.155, rx: 0.066, rzFront: 0.064, rzBack: 0.074 },
+    ],
+    16,
+  );
+}
+
+/**
+ * Anatomically sculpted human head & cowl (NOT a round sphere!):
+ * Elongated cranium, distinct occiput skull curve in back, contoured brow ridge & cheekbones,
+ * and a strong forward-tapered athletic jawline/chin matching both reference sheets!
+ */
+function createSculptedHumanHeadGeometry(): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -0.138, rx: 0.012, rzFront: 0.074, rzBack: 0.008, zOffset: 0.018 }, // chin tip
+      { y: -0.122, rx: 0.048, rzFront: 0.108, rzBack: 0.044, zOffset: 0.012, frontRidge: 0.008 }, // defined jawline / chin
+      { y: -0.088, rx: 0.074, rzFront: 0.116, rzBack: 0.068, zOffset: 0.006, frontRidge: 0.008 }, // lower jaw / jaw angle
+      { y: -0.042, rx: 0.090, rzFront: 0.124, rzBack: 0.086, zOffset: 0.004, frontRidge: 0.012 }, // cheekbones / nose tip
+      { y: 0.006, rx: 0.098, rzFront: 0.122, rzBack: 0.108, zOffset: 0.0, frontRidge: 0.007 }, // eye sockets / upper cheek
+      { y: 0.048, rx: 0.102, rzFront: 0.128, rzBack: 0.124, zOffset: -0.004, frontRidge: 0.008 }, // strong brow ridge & back skull
+      { y: 0.094, rx: 0.098, rzFront: 0.114, rzBack: 0.128, zOffset: -0.008 }, // forehead & occiput
+      { y: 0.132, rx: 0.074, rzFront: 0.084, rzBack: 0.098, zOffset: -0.008 }, // upper cranium
+      { y: 0.154, rx: 0.012, rzFront: 0.014, rzBack: 0.014, zOffset: -0.006 }, // crown top
+    ],
+    24,
+  );
+}
+
+/**
+ * Curved faceplate / visor / visor-strip shell conforming flush to the exact sculpted human head front.
+ */
+function createContouredHeadShell(
+  yMin: number,
+  yMax: number,
+  angleHalfSpan: number,
+  radialOffset: number,
+): THREE.BufferGeometry {
+  const headRef: Array<{ y: number; rx: number; rzFront: number; zOffset: number; ridge: number }> = [
+    { y: -0.122, rx: 0.048, rzFront: 0.108, zOffset: 0.012, ridge: 0.008 },
+    { y: -0.088, rx: 0.074, rzFront: 0.116, zOffset: 0.006, ridge: 0.008 },
+    { y: -0.042, rx: 0.090, rzFront: 0.124, zOffset: 0.004, ridge: 0.012 },
+    { y: 0.006, rx: 0.098, rzFront: 0.122, zOffset: 0.0, ridge: 0.007 },
+    { y: 0.048, rx: 0.102, rzFront: 0.128, zOffset: -0.004, ridge: 0.008 },
+    { y: 0.094, rx: 0.098, rzFront: 0.114, zOffset: -0.008, ridge: 0.0 },
+  ];
+
+  const sample = (y: number) => {
+    for (let i = 0; i < headRef.length - 1; i++) {
+      const a = headRef[i];
+      const b = headRef[i + 1];
+      if (y >= a.y && y <= b.y) {
+        const t = (y - a.y) / (b.y - a.y);
+        return {
+          rx: a.rx + (b.rx - a.rx) * t,
+          rz: a.rzFront + (b.rzFront - a.rzFront) * t,
+          zOff: a.zOffset + (b.zOffset - a.zOffset) * t,
+          ridge: a.ridge + (b.ridge - a.ridge) * t,
+        };
+      }
+    }
+    const edge = y < headRef[0].y ? headRef[0] : headRef[headRef.length - 1];
+    return { rx: edge.rx, rz: edge.rzFront, zOff: edge.zOffset, ridge: edge.ridge };
+  };
+
+  const rows = 8;
+  const cols = 16;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows;
+    const y = yMin + (yMax - yMin) * v;
+    const s = sample(y);
+    // Slightly narrower toward bottom chin for athletic faceplate taper
+    const widthTaper = 0.86 + 0.14 * Math.sin(v * Math.PI * 0.85);
+
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const angle = (u * 2 - 1) * angleHalfSpan * widthTaper;
+      const sinA = Math.sin(angle);
+      const cosA = Math.cos(angle);
+      const x = sinA * (s.rx + radialOffset);
+      const z = cosA * (s.rz + radialOffset) + s.zOff + Math.pow(Math.max(0, cosA), 5) * s.ridge;
+      positions.push(x, y, z);
+    }
+  }
+
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * stride + c;
+      const b = a + 1;
+      const d = (r + 1) * stride + c;
+      const e = d + 1;
+      indices.push(a, b, d);
+      indices.push(b, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Integrated teardrop deltoid + sculpted bicep/tricep upper arm (blends seamlessly into shoulder socket!).
+ */
+function createSculptedUpperArmGeometry(length: number): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -length, rx: 0.044, rzFront: 0.048, rzBack: 0.046 }, // elbow
+      { y: -length * 0.68, rx: 0.052, rzFront: 0.060, rzBack: 0.056 }, // lower bicep / tricep
+      { y: -length * 0.34, rx: 0.058, rzFront: 0.066, rzBack: 0.064 }, // peak bicep / tricep
+      { y: -length * 0.04, rx: 0.068, rzFront: 0.072, rzBack: 0.072 }, // deltoid belly
+      { y: 0.036, rx: 0.062, rzFront: 0.064, rzBack: 0.064 }, // smooth shoulder slope
+      { y: 0.066, rx: 0.022, rzFront: 0.022, rzBack: 0.022 }, // rounded cap tucked into clavicle
+    ],
+    16,
+  );
+}
+
+/**
+ * Sculpted athletic forearm (muscular upper brachioradialis tapering smoothly to slim wrist).
+ */
+function createSculptedForearmGeometry(length: number): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -length, rx: 0.036, rzFront: 0.032, rzBack: 0.032 }, // slim athletic wrist
+      { y: -length * 0.62, rx: 0.044, rzFront: 0.044, rzBack: 0.044 }, // mid forearm
+      { y: -length * 0.24, rx: 0.053, rzFront: 0.057, rzBack: 0.055 }, // upper forearm muscle belly
+      { y: 0.0, rx: 0.046, rzFront: 0.050, rzBack: 0.048 }, // elbow junction
+      { y: 0.028, rx: 0.032, rzFront: 0.034, rzBack: 0.034 }, // smooth elbow cap
+    ],
+    14,
+  );
+}
+
+/**
+ * Sculpted anatomical thigh: rounded hip cap nestled inside pelvis (zero disc gap!),
+ * defined front quadricep & rear hamstring curve tapering down into the knee.
+ */
+function createSculptedThighGeometry(length: number): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -length, rx: 0.062, rzFront: 0.066, rzBack: 0.062 }, // knee joint
+      { y: -length * 0.72, rx: 0.074, rzFront: 0.082, rzBack: 0.076 }, // lower quad sweep
+      { y: -length * 0.36, rx: 0.090, rzFront: 0.100, rzBack: 0.094 }, // mid athletic thigh
+      { y: -length * 0.06, rx: 0.096, rzFront: 0.100, rzBack: 0.102 }, // upper thigh / hip
+      { y: 0.055, rx: 0.086, rzFront: 0.088, rzBack: 0.090 }, // smooth hip joint blend
+      { y: 0.078, rx: 0.025, rzFront: 0.025, rzBack: 0.025 }, // cap hidden inside pelvis
+    ],
+    18,
+  );
+}
+
+/**
+ * Sculpted anatomical shin & calf: sleek front tibia crest + distinct rear gastrocnemius calf muscle
+ * tapering cleanly down to a slim athletic Achilles / ankle (matches Side Profile guide!).
+ */
+function createSculptedShinGeometry(length: number): THREE.BufferGeometry {
+  return createAnatomicalLoft(
+    [
+      { y: -length, rx: 0.042, rzFront: 0.046, rzBack: 0.044 }, // slim ankle
+      { y: -length * 0.76, rx: 0.046, rzFront: 0.050, rzBack: 0.054 }, // lower Achilles taper
+      { y: -length * 0.44, rx: 0.064, rzFront: 0.062, rzBack: 0.080 }, // mid calf
+      { y: -length * 0.24, rx: 0.068, rzFront: 0.062, rzBack: 0.086 }, // athletic gastrocnemius bulge!
+      { y: -length * 0.04, rx: 0.062, rzFront: 0.066, rzBack: 0.064 }, // upper shin / knee
+      { y: 0.032, rx: 0.046, rzFront: 0.048, rzBack: 0.046 }, // rounded knee blend cap
+    ],
+    16,
+  );
+}
+
+/**
+ * Anatomical contoured shin greave matching the sculpted calf & tibia contour (+0.0055 clearance)
+ * so armored skins hug the lower leg cleanly with ZERO Z-fighting on the back of the calf!
+ */
+function createShinGreaveGeometry(length: number): THREE.BufferGeometry {
+  const o = 0.0055;
+  return createAnatomicalLoft(
+    [
+      { y: -length * 0.96, rx: 0.043 + o, rzFront: 0.047 + o, rzBack: 0.045 + o },
+      { y: -length * 0.76, rx: 0.046 + o, rzFront: 0.050 + o, rzBack: 0.054 + o },
+      { y: -length * 0.44, rx: 0.064 + o, rzFront: 0.063 + o, rzBack: 0.080 + o },
+      { y: -length * 0.24, rx: 0.068 + o, rzFront: 0.063 + o, rzBack: 0.086 + o },
+      { y: -length * 0.14, rx: 0.064 + o, rzFront: 0.065 + o, rzBack: 0.074 + o },
+    ],
+    16,
+  );
+}
+
+/**
+ * Cylindrically curves a centered emblem geometry along Z so wingtips hug the sculpted torso flush
+ * in Front, 3/4, Side Profile, and Back views.
+ */
+function wrapEmblemToTorso(geo: THREE.BufferGeometry, curvature = 1.45): void {
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    pos.setZ(i, z - x * x * curvature);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+}
+
+/**
+ * Creates a sculpted 3D geometric chest/back emblem (wing crest or chevron) matching the reference sheets.
+ */
+function createWingCrestGeometry(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.095);
+  s.lineTo(0.032, -0.025);
+  s.lineTo(0.145, 0.048);
+  s.lineTo(0.115, 0.068);
+  s.lineTo(0.042, 0.028);
+  s.lineTo(0.026, 0.064);
+  s.lineTo(0, 0.042);
+  s.lineTo(-0.026, 0.064);
+  s.lineTo(-0.042, 0.028);
+  s.lineTo(-0.115, 0.068);
+  s.lineTo(-0.145, 0.048);
+  s.lineTo(-0.032, -0.025);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.010,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.0025,
+    bevelSegments: 2,
+  });
+  geo.center();
+  wrapEmblemToTorso(geo, 1.45);
+  return geo;
+}
+
+function createChevronEmblemGeometry(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.065);
+  s.lineTo(0.095, 0.038);
+  s.lineTo(0.072, 0.052);
+  s.lineTo(0, -0.018);
+  s.lineTo(-0.072, 0.052);
+  s.lineTo(-0.095, 0.038);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.010,
+    bevelEnabled: false,
+  });
+  geo.center();
+  wrapEmblemToTorso(geo, 1.45);
+  return geo;
+}
+
+/**
+ * Creates a sleek beveled athletic knee shield hugging the sculpted knee contour cleanly.
+ */
+function createKneeShieldGeometry(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0.062);
+  s.lineTo(0.042, 0.034);
+  s.lineTo(0.036, -0.036);
+  s.lineTo(0, -0.058);
+  s.lineTo(-0.036, -0.036);
+  s.lineTo(-0.042, 0.034);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  geo.center();
+  return geo;
+}
+
+/**
+ * Creates a contoured athletic sneaker/boot silhouette (rounded toe box, sloped vamp, sleek heel)
+ * while guaranteeing an EXACT flat sole bottom at local y = -0.080 (world soleBottomY === 0.000!).
+ */
+function createAthleticBootUpperGeometry(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-0.072, -0.052);
+  s.lineTo(0.148, -0.052);
+  s.quadraticCurveTo(0.168, -0.035, 0.152, -0.012);
+  s.quadraticCurveTo(0.095, 0.006, 0.042, 0.028);
+  s.lineTo(0.022, 0.046);
+  s.lineTo(-0.056, 0.042);
+  s.quadraticCurveTo(-0.078, 0.0, -0.072, -0.052);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.096,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.009,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.048);
+  geo.rotateY(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createAthleticSoleGeometry(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-0.080, -0.080);
+  s.lineTo(0.164, -0.080);
+  s.quadraticCurveTo(0.174, -0.068, 0.158, -0.048);
+  s.lineTo(-0.076, -0.048);
+  s.quadraticCurveTo(-0.086, -0.064, -0.080, -0.080);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.112,
+    bevelEnabled: false,
+  });
+  geo.translate(0, 0, -0.056);
+  geo.rotateY(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an anatomically proportioned, articulated 3D athletic superhero rig matching all 5 reference
+ * suits & the Front 3/4 / Side Profile / Back anatomy guides:
+ * - Sculpted human head & jawline (NOT a sphere), blended V-tapered torso & deltoids, muscular quads & calves.
+ * - Relaxed outward A-pose arms (~15° outward + ~17° elbow flex + relaxed gloved hands beside outer thighs).
+ * - Shoulder-width athletic leg stance (~7° subtle knee flex, 9° toe-out, EXACT soleBottomY === 0.000!).
+ * - Alive idle breathing loop (chest rise, micro shoulder/arm sway, subtle natural head glance).
+ */
+export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): SpiderManRig {
+  const root = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  modelRoot.scale.setScalar(HERO_SCALE);
+  root.add(modelRoot);
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  let activeTextures: SuitTextureBundle = createSuitTextures(initialSkinId);
+  let currentSkinId: SkinId = initialSkinId;
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometries.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    materials.push(m);
+    return m;
+  };
+
+  // Shared PBR Materials dynamically updated by setSkin()
+  const torsoMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: activeTextures.torsoMap,
+      emissiveMap: activeTextures.torsoEmissive,
+      emissive: new THREE.Color('#000000'),
+      emissiveIntensity: 0,
+      roughness: 0.5,
+      metalness: 0.12,
+    }),
+  );
+
+  const limbMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: activeTextures.limbMap,
+      emissiveMap: activeTextures.limbEmissive,
+      emissive: new THREE.Color('#000000'),
+      emissiveIntensity: 0,
+      roughness: 0.52,
+      metalness: 0.12,
+    }),
+  );
+
+  const primaryMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#d9262e',
+      roughness: 0.36,
+      metalness: 0.25,
+    }),
+  );
+
+  const secondaryMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#1e468a',
+      roughness: 0.56,
+      metalness: 0.1,
+    }),
+  );
+
+  const armorMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#64b2f0',
+      roughness: 0.3,
+      metalness: 0.45,
+    }),
+  );
+
+  const trimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#181d26',
+      roughness: 0.48,
+      metalness: 0.35,
+    }),
+  );
+
+  const soleMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#eceff4',
+      roughness: 0.72,
+      metalness: 0.05,
+    }),
+  );
+
+  const visorMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#0d131f',
+      emissive: new THREE.Color('#000000'),
+      emissiveIntensity: 0,
+      roughness: 0.12,
+      metalness: 0.85,
+    }),
+  );
+
+  const lensMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: new THREE.Color('#e2f6ff'),
+      emissiveIntensity: 0.55,
+      roughness: 0.15,
+      metalness: 0.25,
+    }),
+  );
+
+  const lensRimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#e01e37',
+      roughness: 0.3,
+      metalness: 0.25,
+    }),
+  );
+
+  const emblemMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#161b24',
+      emissive: new THREE.Color('#000000'),
+      emissiveIntensity: 0,
+      roughness: 0.28,
+      metalness: 0.45,
+    }),
+  );
+
+  // --- EXACT GROUNDING RIG HIERARCHY ---
+  // Idle stance: hipsY = 0.955, hipOffset = -0.04, thigh = 0.43, shin = 0.41, soleBottom = -0.080.
+  // With subtle athletic knee flex (hipX = -0.065, kneeX = +0.13) & shoulder-width splay (hipZ = ±0.092),
+  // ankle counter-rotates (ankleX = -0.065, ankleZ = ∓0.092) so flat boot soles sit at EXACT y = 0.000!
+  const hips = new THREE.Group();
+  hips.position.y = 0.953;
+  modelRoot.add(hips);
+
+  // Sculpted Athletic Pelvis & Belt (wraps upper thighs seamlessly!)
+  const pelvis = new THREE.Mesh(trackGeo(createSculptedPelvisGeometry()), secondaryMat);
+  pelvis.castShadow = true;
+  hips.add(pelvis);
+
+  const beltMesh = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.152, 0.156, 0.048, 20)),
+    armorMat,
+  );
+  beltMesh.scale.set(1.02, 1, 0.74);
+  beltMesh.position.y = 0.052;
+  hips.add(beltMesh);
+
+  // Utility Belt Pouches (Shadow Vector!)
+  const utilityBeltGroup = new THREE.Group();
+  const pouchGeo = trackGeo(new THREE.BoxGeometry(0.050, 0.054, 0.038));
+  const pouchPositions: Array<[number, number, number]> = [
+    [-0.125, 0.052, 0.102],
+    [0.125, 0.052, 0.102],
+    [-0.162, 0.052, 0.008],
+    [0.162, 0.052, 0.008],
+    [-0.112, 0.052, -0.105],
+    [0.112, 0.052, -0.105],
+  ];
+  for (const [px, py, pz] of pouchPositions) {
+    const pouch = new THREE.Mesh(pouchGeo, trimMat);
+    pouch.position.set(px, py, pz);
+    utilityBeltGroup.add(pouch);
+  }
+  const buckle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.062, 0.056, 0.032)), armorMat);
+  buckle.position.set(0, 0.052, 0.118);
+  utilityBeltGroup.add(buckle);
+  hips.add(utilityBeltGroup);
+
+  // --- Torso Pivot (moves gently for breathing while hips & boots stay 100% locked to ground!) ---
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.y = 0.055;
+  hips.add(torsoPivot);
+
+  const torsoMesh = new THREE.Mesh(trackGeo(createSculptedTorsoGeometry()), torsoMat);
+  torsoMesh.castShadow = true;
+  torsoPivot.add(torsoMesh);
+
+  // Sleek Low-Profile Contoured Armor Plates (hugs V-taper chest cleanly for armored suits!)
+  const heavyArmorGroup = new THREE.Group();
+  const pecShape = new THREE.Shape();
+  pecShape.moveTo(0.008, 0.042);
+  pecShape.lineTo(0.102, 0.056);
+  pecShape.lineTo(0.122, -0.014);
+  pecShape.lineTo(0.044, -0.052);
+  pecShape.lineTo(0.008, -0.028);
+  pecShape.closePath();
+  const pecPlateGeo = trackGeo(
+    new THREE.ExtrudeGeometry(pecShape, {
+      depth: 0.012,
+      bevelEnabled: true,
+      bevelThickness: 0.004,
+      bevelSize: 0.003,
+      bevelSegments: 2,
+    }),
+  );
+  pecPlateGeo.center();
+  for (const side of [-1, 1]) {
+    const pec = new THREE.Mesh(pecPlateGeo, armorMat);
+    pec.position.set(side * 0.088, 0.41, 0.145);
+    pec.scale.set(side, 1, 1);
+    pec.rotation.y = side * -0.3;
+    pec.rotation.x = -0.12;
+    heavyArmorGroup.add(pec);
+  }
+  const dorsalPlate = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.038, 0.024, 0.22, 8)),
+    armorMat,
+  );
+  dorsalPlate.scale.set(1.15, 1, 0.4);
+  dorsalPlate.position.set(0, 0.34, -0.136);
+  heavyArmorGroup.add(dorsalPlate);
+  torsoPivot.add(heavyArmorGroup);
+
+  // Crisp 3D Sculpted Front & Back Emblems (Chevron & Wing Crest flush on chest/back)
+  const chevronGeo = trackGeo(createChevronEmblemGeometry());
+  const wingCrestGeo = trackGeo(createWingCrestGeometry());
+
+  const frontChevron = new THREE.Mesh(chevronGeo, emblemMat);
+  frontChevron.position.set(0, 0.405, 0.150);
+  const backChevronA = new THREE.Mesh(chevronGeo, emblemMat);
+  backChevronA.position.set(0, 0.43, -0.140);
+  backChevronA.rotation.y = Math.PI;
+  const backChevronB = new THREE.Mesh(chevronGeo, emblemMat);
+  backChevronB.position.set(0, 0.365, -0.140);
+  backChevronB.rotation.y = Math.PI;
+  backChevronB.scale.setScalar(0.85);
+  const chevronGroup = new THREE.Group();
+  chevronGroup.add(frontChevron, backChevronA, backChevronB);
+  torsoPivot.add(chevronGroup);
+
+  const frontWing = new THREE.Mesh(wingCrestGeo, emblemMat);
+  frontWing.position.set(0, 0.408, 0.146);
+  frontWing.rotation.x = -0.09;
+  frontWing.scale.set(1.0, 1.0, 1.0);
+  const backWing = new THREE.Mesh(wingCrestGeo, emblemMat);
+  backWing.position.set(0, 0.408, -0.139);
+  backWing.rotation.y = Math.PI;
+  backWing.rotation.x = -0.06;
+  backWing.scale.set(1.04, 1.04, 1.0);
+  const wingGroup = new THREE.Group();
+  wingGroup.add(frontWing, backWing);
+  torsoPivot.add(wingGroup);
+
+  // Muscular Neck & Anatomically Sculpted Human Head / Cowl
+  const neck = new THREE.Mesh(trackGeo(createAnatomicalNeckGeometry()), trimMat);
+  neck.position.set(0, 0.562, 0.004);
+  neck.rotation.x = 0.07; // Subtle natural human forward cervical posture
+  torsoPivot.add(neck);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.742, 0.014);
+  torsoPivot.add(headPivot);
+
+  const headMesh = new THREE.Mesh(trackGeo(createSculptedHumanHeadGeometry()), primaryMat);
+  headMesh.castShadow = true;
+  headPivot.add(headMesh);
+
+  // Contoured Brushed-Gold Faceplate Shell (Solar Apex — hugs brow-to-chin human head curve flush!)
+  const faceplateMesh = new THREE.Mesh(
+    trackGeo(createContouredHeadShell(-0.116, 0.076, 0.72, 0.004)),
+    armorMat,
+  );
+  headPivot.add(faceplateMesh);
+
+  // Visor Variant 1: Flush Contoured Dark Aero Visor (Skyline Runner)
+  const fullVisorGroup = new THREE.Group();
+  const visorShell = new THREE.Mesh(
+    trackGeo(createContouredHeadShell(-0.016, 0.056, 0.92, 0.0055)),
+    visorMat,
+  );
+  fullVisorGroup.add(visorShell);
+  headPivot.add(fullVisorGroup);
+
+  // Visor Variant 2: Expressive Angular Eye Lenses Conformed Flush to Brow & Cheekbone Curve
+  // (Shadow Vector red-rimmed white, Eclipse Pulse cyan glow, Solar Apex gold glow!)
+  const lensesGroup = new THREE.Group();
+  const lensShape = new THREE.Shape();
+  lensShape.moveTo(0.010, -0.012);
+  lensShape.lineTo(0.070, 0.030);
+  lensShape.lineTo(0.062, -0.018);
+  lensShape.lineTo(0.020, -0.030);
+  lensShape.closePath();
+  const lensGeo = trackGeo(new THREE.ShapeGeometry(lensShape));
+  for (const side of [-1, 1]) {
+    const rim = new THREE.Mesh(lensGeo, lensRimMat);
+    rim.position.set(side * 0.005, 0.024, 0.132);
+    rim.scale.set(side * 1.12, 1.08, 1);
+    rim.rotation.y = side * 0.34;
+    rim.rotation.x = -0.06;
+    lensesGroup.add(rim);
+
+    const inner = new THREE.Mesh(lensGeo, lensMat);
+    inner.position.set(side * 0.006, 0.024, 0.135);
+    inner.scale.set(side * 0.9, 0.85, 1);
+    inner.rotation.y = side * 0.34;
+    inner.rotation.x = -0.06;
+    lensesGroup.add(inner);
+  }
+  headPivot.add(lensesGroup);
+
+  // Visor Variant 3: Flush Curved Glowing Horizontal Visor Strip (Aero Striker)
+  const visorStripGroup = new THREE.Group();
+  const stripShell = new THREE.Mesh(
+    trackGeo(createContouredHeadShell(0.014, 0.044, 0.88, 0.0065)),
+    lensMat,
+  );
+  visorStripGroup.add(stripShell);
+  headPivot.add(visorStripGroup);
+
+  // --- Articulated Athletic Arms (Smooth Blended Deltoids — ZERO Disconnected Shoulder Spheres!) ---
+  const upperArmGeo = trackGeo(createSculptedUpperArmGeometry(0.30));
+  const forearmGeo = trackGeo(createSculptedForearmGeometry(0.28));
+  const pauldronGeo = trackGeo(
+    new THREE.SphereGeometry(0.072, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.36),
+  );
+  const gauntletGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.044, 0.135, 14));
+  const palmGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.068, 0.064));
+  const curledFingersGeo = trackGeo(new THREE.BoxGeometry(0.040, 0.054, 0.052));
+  const thumbGeo = trackGeo(new THREE.CylinderGeometry(0.013, 0.015, 0.048, 8));
+
+  const buildArm = (side: -1 | 1) => {
+    const shoulder = new THREE.Group();
+    // Nestled cleanly inside the clavicle/trapezius transition so deltoid blends seamlessly!
+    shoulder.position.set(side * 0.226, 0.478, -0.006);
+    torsoPivot.add(shoulder);
+
+    // Slim flush shoulder armor cap (ONLY shown on heavy armored suits — hugs deltoid without bulging!)
+    const pauldron = new THREE.Mesh(pauldronGeo, armorMat);
+    pauldron.position.set(side * 0.012, 0.012, 0);
+    pauldron.scale.set(1.04, 0.72, 1.06);
+    pauldron.rotation.z = side * -0.52;
+    shoulder.add(pauldron);
+
+    const upperArm = new THREE.Mesh(upperArmGeo, limbMat);
+    upperArm.castShadow = true;
+    shoulder.add(upperArm);
+
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.30;
+    shoulder.add(elbow);
+
+    const forearm = new THREE.Mesh(forearmGeo, limbMat);
+    forearm.castShadow = true;
+    elbow.add(forearm);
+
+    const gauntlet = new THREE.Mesh(gauntletGeo, primaryMat);
+    gauntlet.position.y = -0.195;
+    elbow.add(gauntlet);
+
+    const wristBand = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.044, 0.042, 0.032, 14)),
+      armorMat,
+    );
+    wristBand.position.y = -0.258;
+    elbow.add(wristBand);
+
+    // Sculpted relaxed gloved hand / ready fist positioned naturally beside outer thigh!
+    const handGroup = new THREE.Group();
+    handGroup.position.set(0, -0.306, 0.006);
+    const palm = new THREE.Mesh(palmGeo, primaryMat);
+    handGroup.add(palm);
+    const fingers = new THREE.Mesh(curledFingersGeo, primaryMat);
+    fingers.position.set(side * -0.010, -0.048, 0.006);
+    fingers.rotation.z = side * -0.28; // Natural gentle finger curl inward toward thigh!
+    handGroup.add(fingers);
+    const thumb = new THREE.Mesh(thumbGeo, primaryMat);
+    thumb.position.set(side * -0.018, -0.018, 0.034);
+    thumb.rotation.x = 0.42;
+    thumb.rotation.z = side * -0.3;
+    handGroup.add(thumb);
+    elbow.add(handGroup);
+
+    const handTip = new THREE.Object3D();
+    handTip.position.set(0, -0.365, 0.02);
+    elbow.add(handTip);
+
+    return { shoulder, elbow, handTip, pauldron };
+  };
+
+  const leftArm = buildArm(-1);
+  const rightArm = buildArm(1);
+
+  // --- Articulated Athletic Legs (Sculpted Quads + Calves + Flush Grounding!) ---
+  const thighGeo = trackGeo(createSculptedThighGeometry(0.43));
+  const kneeGuardGeo = trackGeo(createKneeShieldGeometry());
+  const shinGeo = trackGeo(createSculptedShinGeometry(0.41));
+  const shinArmorGeo = trackGeo(createShinGreaveGeometry(0.41));
+  const bootUpperGeo = trackGeo(createAthleticBootUpperGeometry());
+  const bootSoleGeo = trackGeo(createAthleticSoleGeometry());
+
+  const buildLeg = (side: -1 | 1) => {
+    const hip = new THREE.Group();
+    // Hip socket tucked cleanly inside pelvis; outward splay creates natural shoulder-width stance!
+    hip.position.set(side * 0.098, -0.04, 0);
+    hips.add(hip);
+
+    const thigh = new THREE.Mesh(thighGeo, limbMat);
+    thigh.castShadow = true;
+    hip.add(thigh);
+
+    const knee = new THREE.Group();
+    knee.position.y = -0.43;
+    hip.add(knee);
+
+    const kneeGuard = new THREE.Mesh(kneeGuardGeo, armorMat);
+    kneeGuard.position.set(0, 0.004, 0.066);
+    knee.add(kneeGuard);
+
+    const shin = new THREE.Mesh(shinGeo, limbMat);
+    shin.castShadow = true;
+    knee.add(shin);
+
+    const shinArmor = new THREE.Mesh(shinArmorGeo, primaryMat);
+    knee.add(shinArmor);
+
+    const ankle = new THREE.Group();
+    ankle.position.y = -0.41;
+    knee.add(ankle);
+
+    const bootUpper = new THREE.Mesh(bootUpperGeo, primaryMat);
+    bootUpper.castShadow = true;
+    ankle.add(bootUpper);
+
+    // Flat athletic sole bottom sits at EXACT ankle local y = -0.080 -> world soleBottomY === 0.000m FLUSH!
+    const bootSole = new THREE.Mesh(bootSoleGeo, soleMat);
+    ankle.add(bootSole);
+
+    return { hip, knee, ankle, shinArmor };
+  };
+
+  const leftLeg = buildLeg(-1);
+  const rightLeg = buildLeg(1);
+
+  /**
+   * Hot-swaps all suit textures, PBR metallics, visor/lenses, emblems, utility belt & armor plating
+   * across all 5 progressive skins instantaneously!
+   */
+  const applySkin = (skinId: SkinId): void => {
+    const skin = getSkinById(skinId);
+    currentSkinId = skin.id;
+
+    const prev = activeTextures;
+    activeTextures = createSuitTextures(skin.id);
+    torsoMat.map = activeTextures.torsoMap;
+    torsoMat.emissiveMap = activeTextures.torsoEmissive;
+    torsoMat.emissive.set(skin.emissiveColor);
+    torsoMat.emissiveIntensity = skin.emissiveIntensity;
+    torsoMat.roughness = skin.suitRoughness;
+    torsoMat.metalness = skin.suitMetalness;
+    torsoMat.needsUpdate = true;
+
+    limbMat.map = activeTextures.limbMap;
+    limbMat.emissiveMap = activeTextures.limbEmissive;
+    limbMat.emissive.set(skin.emissiveColor);
+    limbMat.emissiveIntensity = skin.emissiveIntensity;
+    limbMat.roughness = skin.suitRoughness;
+    limbMat.metalness = skin.suitMetalness;
+    limbMat.needsUpdate = true;
+
+    prev.torsoMap.dispose();
+    prev.torsoEmissive.dispose();
+    prev.limbMap.dispose();
+    prev.limbEmissive.dispose();
+
+    primaryMat.color.set(skin.primaryColor);
+    primaryMat.roughness = skin.id === 'eclipse-pulse' ? 0.28 : skin.armorRoughness;
+    primaryMat.metalness = skin.id === 'eclipse-pulse' ? 0.52 : skin.armorMetalness;
+
+    secondaryMat.color.set(skin.secondaryColor);
+    secondaryMat.roughness = skin.suitRoughness;
+    secondaryMat.metalness = skin.suitMetalness;
+
+    armorMat.color.set(skin.accentColor);
+    armorMat.roughness = skin.armorRoughness;
+    armorMat.metalness = skin.armorMetalness;
+
+    trimMat.color.set(skin.trimColor);
+
+    if (skin.id === 'skyline-runner') {
+      soleMat.color.set('#f1f5f9');
+      leftLeg.shinArmor.visible = false;
+      rightLeg.shinArmor.visible = false;
+    } else if (skin.id === 'shadow-vector') {
+      soleMat.color.set('#e01e37');
+      leftLeg.shinArmor.visible = true;
+      rightLeg.shinArmor.visible = true;
+    } else if (skin.id === 'aero-striker') {
+      soleMat.color.set('#263244');
+      leftLeg.shinArmor.visible = true;
+      rightLeg.shinArmor.visible = true;
+    } else if (skin.id === 'eclipse-pulse') {
+      soleMat.color.set('#1e2633');
+      leftLeg.shinArmor.visible = true;
+      rightLeg.shinArmor.visible = true;
+      leftLeg.shinArmor.material = armorMat;
+      rightLeg.shinArmor.material = armorMat;
+    } else {
+      soleMat.color.set('#c9932c');
+      leftLeg.shinArmor.visible = true;
+      rightLeg.shinArmor.visible = true;
+      leftLeg.shinArmor.material = armorMat;
+      rightLeg.shinArmor.material = armorMat;
+    }
+
+    if (skin.id !== 'eclipse-pulse' && skin.id !== 'solar-apex') {
+      leftLeg.shinArmor.material = primaryMat;
+      rightLeg.shinArmor.material = primaryMat;
+    }
+
+    // Flush helmet visor / lenses style per skin
+    fullVisorGroup.visible = skin.id === 'skyline-runner';
+    lensesGroup.visible =
+      skin.id === 'shadow-vector' || skin.id === 'eclipse-pulse' || skin.id === 'solar-apex';
+    visorStripGroup.visible = skin.id === 'aero-striker';
+    faceplateMesh.visible = skin.id === 'solar-apex';
+
+    if (skin.id === 'shadow-vector') {
+      lensMat.color.set('#f8fafc');
+      lensMat.emissive.set('#ffffff');
+      lensMat.emissiveIntensity = 0.55;
+      lensRimMat.color.set('#e01e37');
+    } else if (skin.id === 'eclipse-pulse') {
+      lensMat.color.set('#8cf7ff');
+      lensMat.emissive.set('#2ee6ff');
+      lensMat.emissiveIntensity = 2.4;
+      lensRimMat.color.set('#0c121c');
+    } else if (skin.id === 'aero-striker') {
+      lensMat.color.set('#d8fbff');
+      lensMat.emissive.set('#7be8ff');
+      lensMat.emissiveIntensity = 2.2;
+    } else if (skin.id === 'solar-apex') {
+      lensMat.color.set('#fff6c2');
+      lensMat.emissive.set('#ffd25a');
+      lensMat.emissiveIntensity = 2.6;
+      lensRimMat.color.set('#1a1d24');
+    }
+
+    // Sculpted 3D Chest & Back Emblems per skin
+    chevronGroup.visible = skin.id === 'skyline-runner';
+    wingGroup.visible = skin.id === 'shadow-vector' || skin.id === 'solar-apex';
+    if (skin.id === 'skyline-runner') {
+      emblemMat.color.set('#141820');
+      emblemMat.emissive.set('#000000');
+      emblemMat.emissiveIntensity = 0;
+    } else if (skin.id === 'shadow-vector') {
+      emblemMat.color.set('#e01e37');
+      emblemMat.emissive.set('#ff2b44');
+      emblemMat.emissiveIntensity = 0.3;
+    } else if (skin.id === 'solar-apex') {
+      emblemMat.color.set('#ffe484');
+      emblemMat.emissive.set('#ffca45');
+      emblemMat.emissiveIntensity = 2.4;
+    }
+
+    utilityBeltGroup.visible = skin.hasUtilityBelt;
+    heavyArmorGroup.visible = skin.hasHeavyArmorPlates;
+    leftArm.pauldron.visible = skin.hasHeavyArmorPlates;
+    rightArm.pauldron.visible = skin.hasHeavyArmorPlates;
+  };
+
+  applySkin(initialSkinId);
+
+  // Initialize natural heroic ready A-pose immediately so Frame 0 is never stiff/vertical!
+  leftArm.shoulder.rotation.set(0.05, 0, -0.27);
+  rightArm.shoulder.rotation.set(0.05, 0, 0.27);
+  leftArm.elbow.rotation.set(-0.30, 0, 0.125);
+  rightArm.elbow.rotation.set(-0.30, 0, -0.125);
+  leftLeg.hip.rotation.set(-0.065, 0, -0.118);
+  rightLeg.hip.rotation.set(-0.065, 0, 0.118);
+  leftLeg.knee.rotation.set(0.13, 0, 0);
+  rightLeg.knee.rotation.set(0.13, 0, 0);
+  leftLeg.ankle.rotation.set(-0.065, -0.16, 0.118);
+  rightLeg.ankle.rotation.set(-0.065, 0.16, -0.118);
+
+  const damp = (curr: number, target: number, rate: number, dt: number): number =>
+    curr + (target - curr) * (1 - Math.exp(-rate * dt));
+
+  const updatePose = (state: PlayerSimState, simTime: number, dt: number): void => {
+    root.position.set(state.pos.x, state.pos.y, state.pos.z);
+
+    // Squash & stretch anchored cleanly at sole y = 0 so feet NEVER sink underground!
+    const sy = state.squashY;
+    const sxz = 1 / Math.sqrt(Math.max(0.65, sy));
+    modelRoot.scale.set(HERO_SCALE * sxz, HERO_SCALE * sy, HERO_SCALE * sxz);
+
+    // Independent character facing (`state.characterYaw`) — stays planted during 360° idle camera orbit!
+    let targetYaw = state.characterYaw;
+    if (state.wallClimbing) {
+      targetYaw =
+        state.wallRunMode === 'horizontal'
+          ? Math.atan2(state.vel.x, state.vel.z)
+          : Math.atan2(-state.wallNormal.x, -state.wallNormal.z);
+    }
+
+    let diff = targetYaw - root.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    root.rotation.y += diff * (1 - Math.exp(-15 * dt));
+
+    const speedH = Math.hypot(state.vel.x, state.vel.z);
+
+    // Right-handed Z rotation sign for downward-hanging limbs (-Y):
+    // Left side (-X): NEGATIVE Z tilts OUTWARD away from torso!
+    // Right side (+X): POSITIVE Z tilts OUTWARD away from torso!
+    let bodyPitch = 0;
+    let bodyRoll = 0;
+    let hipsY = 0.953;
+    let torsoY = 0.055;
+    let torsoBreathScale = 1.0;
+
+    // Natural heroic ready A-pose defaults (~15.5° outward arm clearance + ~17° elbow bend + relaxed forearm curve)
+    let lShoulderX = 0.05;
+    let rShoulderX = 0.05;
+    let lShoulderZ = -0.27;
+    let rShoulderZ = 0.27;
+    let lElbowX = -0.30;
+    let rElbowX = -0.30;
+    let lElbowZ = 0.125;
+    let rElbowZ = -0.125;
+
+    // Shoulder-width athletic leg stance (~7° knee flex, flat horizontal soles at minY = 0.000!)
+    let lHipX = -0.065;
+    let rHipX = -0.065;
+    let lHipZ = -0.118;
+    let rHipZ = 0.118;
+    let lKneeX = 0.13;
+    let rKneeX = 0.13;
+    let lAnkleX = -0.065;
+    let rAnkleX = -0.065;
+    let lAnkleZ = 0.118;
+    let rAnkleZ = -0.118;
+    let lAnkleY = -0.16;
+    let rAnkleY = 0.16;
+
+    let headPitch = 0;
+    let headYaw = 0;
+    let headRoll = 0;
+
+    if (state.knockbackTimer > 0) {
+      const t = state.knockbackTimer;
+      bodyPitch = -0.95 - Math.sin(t * 14) * 0.55;
+      bodyRoll = Math.cos(t * 12) * 0.65;
+      hipsY = 0.96;
+      lShoulderX = -1.6;
+      rShoulderX = -1.1;
+      lShoulderZ = -0.7;
+      rShoulderZ = 0.7;
+      lElbowX = -0.8;
+      rElbowX = -0.8;
+      lElbowZ = 0;
+      rElbowZ = 0;
+      lHipX = -0.95;
+      rHipX = -0.55;
+      lHipZ = -0.06;
+      rHipZ = 0.06;
+      lKneeX = 1.25;
+      rKneeX = 0.85;
+      lAnkleX = 0;
+      rAnkleX = 0;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+    } else if (state.inWater) {
+      const swim = Math.sin(simTime * 4.6);
+      bodyPitch = 0.25 + swim * 0.08;
+      hipsY = 0.96;
+      lShoulderX = -1.35 + swim * 0.55;
+      rShoulderX = -1.35 - swim * 0.55;
+      lShoulderZ = -0.45;
+      rShoulderZ = 0.45;
+      lElbowX = -0.55;
+      rElbowX = -0.55;
+      lElbowZ = 0;
+      rElbowZ = 0;
+      lHipX = swim * 0.48;
+      rHipX = -swim * 0.48;
+      lHipZ = -0.05;
+      rHipZ = 0.05;
+      lKneeX = 0.45 + Math.max(0, swim) * 0.45;
+      rKneeX = 0.45 + Math.max(0, -swim) * 0.45;
+      lAnkleX = 0.2;
+      rAnkleX = 0.2;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+      headPitch = -0.28;
+    } else if (state.swinging && state.anchor) {
+      const isRight = state.anchor.side >= 0;
+      const climbPitch = THREE.MathUtils.clamp(-state.vel.y * 0.015, -0.42, 0.58);
+      bodyPitch = 0.34 + climbPitch;
+      bodyRoll = THREE.MathUtils.clamp(-state.steerBank * 0.44 + (isRight ? -0.14 : 0.14), -0.55, 0.55);
+      hipsY = 0.98;
+      lElbowZ = 0;
+      rElbowZ = 0;
+      if (isRight) {
+        rShoulderX = -2.85;
+        rShoulderZ = 0.12;
+        rElbowX = -0.15;
+        lShoulderX = 0.45;
+        lShoulderZ = -0.52;
+        lElbowX = -0.75;
+      } else {
+        lShoulderX = -2.85;
+        lShoulderZ = -0.12;
+        lElbowX = -0.15;
+        rShoulderX = 0.45;
+        rShoulderZ = 0.52;
+        rElbowX = -0.75;
+      }
+      lHipX = -0.95;
+      rHipX = -0.32;
+      lHipZ = -0.06;
+      rHipZ = 0.06;
+      lKneeX = 1.48;
+      rKneeX = 0.65;
+      lAnkleX = 0.15;
+      rAnkleX = 0.15;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+      headPitch = -0.24;
+    } else if (state.diving) {
+      bodyPitch = 1.28;
+      bodyRoll = -state.steerBank * 0.48;
+      lShoulderX = 0.72;
+      rShoulderX = 0.72;
+      lShoulderZ = -0.36;
+      rShoulderZ = 0.36;
+      lElbowX = -0.35;
+      rElbowX = -0.35;
+      lElbowZ = 0;
+      rElbowZ = 0;
+      lHipX = 0.16;
+      rHipX = 0.24;
+      lHipZ = -0.04;
+      rHipZ = 0.04;
+      lKneeX = 0.28;
+      rKneeX = 0.4;
+      lAnkleX = 0.25;
+      rAnkleX = 0.25;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+      headPitch = -0.6;
+    } else if (state.wallClimbing) {
+      const s = Math.sin(state.stridePhase * 1.45);
+      lElbowZ = 0;
+      rElbowZ = 0;
+      lHipZ = -0.04;
+      rHipZ = 0.04;
+      lAnkleX = 0;
+      rAnkleX = 0;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+      if (state.wallRunMode === 'horizontal') {
+        bodyPitch = 0.32;
+        bodyRoll = 0.58;
+        hipsY = 0.92 + Math.abs(s) * 0.05;
+        lShoulderX = s * 1.1;
+        rShoulderX = -s * 1.1;
+        lElbowX = -0.95;
+        rElbowX = -0.95;
+        lHipX = -s * 1.0;
+        rHipX = s * 1.0;
+        lKneeX = Math.max(0.25, s * 1.15);
+        rKneeX = Math.max(0.25, -s * 1.15);
+      } else {
+        bodyPitch = 0.56;
+        hipsY = 0.92;
+        lShoulderX = -1.6 + s * 0.85;
+        rShoulderX = -1.6 - s * 0.85;
+        lElbowX = -0.85;
+        rElbowX = -0.85;
+        lHipX = -0.85 - s * 0.7;
+        rHipX = -0.85 + s * 0.7;
+        lKneeX = 1.15 + s * 0.4;
+        rKneeX = 1.15 - s * 0.4;
+        headPitch = -0.35;
+      }
+    } else if (state.grounded) {
+      if (speedH > 1.2) {
+        const stride = Math.sin(state.stridePhase);
+        const sprintBoost = state.sprinting ? 1.24 : 1.0;
+        bodyPitch = 0.2 + Math.min(0.24, speedH * 0.0085);
+        hipsY = 0.95 + Math.abs(stride) * 0.04;
+        lHipX = -stride * 0.92 * sprintBoost;
+        rHipX = stride * 0.92 * sprintBoost;
+        lHipZ = -0.025;
+        rHipZ = 0.025;
+        lKneeX = Math.max(0.08, stride * 1.12);
+        rKneeX = Math.max(0.08, -stride * 1.12);
+        lShoulderX = stride * 0.95 * sprintBoost;
+        rShoulderX = -stride * 0.95 * sprintBoost;
+        lShoulderZ = -0.18;
+        rShoulderZ = 0.18;
+        lElbowX = -1.0;
+        rElbowX = -1.0;
+        lElbowZ = 0;
+        rElbowZ = 0;
+        lAnkleX = 0;
+        rAnkleX = 0;
+        lAnkleZ = 0;
+        rAnkleZ = 0;
+        lAnkleY = 0;
+        rAnkleY = 0;
+      } else {
+        // NATURAL HUMAN HEROIC READY IDLE POSE (matches Front 3/4, Side Profile & Back guides!)
+        // Alive breathing loop: chest rise & micro ribcage expansion, gentle outward arm sway,
+        // subtle natural head glance — while soles stay 100% locked flush at minY = 0.000!
+        const breath = Math.sin(simTime * 2.05);
+        const slowSway = Math.sin(simTime * 0.72);
+        const glance = Math.sin(simTime * 0.58) * 0.11 + Math.sin(simTime * 1.25) * 0.03;
+
+        bodyPitch = 0.015;
+        bodyRoll = slowSway * 0.012;
+        hipsY = 0.953; // Exact flush sole grounding with 7.4° athletic knee flex & shoulder-width stance!
+        torsoY = 0.055 + breath * 0.007;
+        torsoBreathScale = 1.0 + breath * 0.014;
+
+        // Relaxed ~15.5° outward A-pose arms + ~17° natural forward elbow bend + gentle forearm curve
+        lShoulderX = 0.05 - breath * 0.02;
+        rShoulderX = 0.05 - breath * 0.02;
+        lShoulderZ = -0.27 - breath * 0.022;
+        rShoulderZ = 0.27 + breath * 0.022;
+        lElbowX = -0.30 - breath * 0.025;
+        rElbowX = -0.30 - breath * 0.025;
+        lElbowZ = 0.125;
+        rElbowZ = -0.125;
+
+        // Shoulder-width athletic leg stance (~0.39m ankle spread), subtle 7° knee flex, 9° toe-out
+        lHipX = -0.065;
+        rHipX = -0.065;
+        lHipZ = -0.118;
+        rHipZ = 0.118;
+        lKneeX = 0.13;
+        rKneeX = 0.13;
+        lAnkleX = -0.065;
+        rAnkleX = -0.065;
+        lAnkleZ = 0.118;
+        rAnkleZ = -0.118;
+        lAnkleY = -0.16;
+        rAnkleY = 0.16;
+
+        // Alive subtle natural head glance & breath nod
+        headPitch = -0.025 + breath * 0.016;
+        headYaw = glance;
+        headRoll = Math.sin(simTime * 0.45) * 0.03;
+      }
+    } else {
+      const trickSpin = state.trickTimer > 0 ? Math.sin(state.trickTimer * Math.PI * 2.4) * 0.72 : 0;
+      bodyPitch = 0.2 + trickSpin;
+      bodyRoll = -state.steerBank * 0.36;
+      lShoulderX = -1.05;
+      rShoulderX = -0.68;
+      lShoulderZ = -0.5;
+      rShoulderZ = 0.5;
+      lElbowX = -0.68;
+      rElbowX = -0.68;
+      lElbowZ = 0;
+      rElbowZ = 0;
+      lHipX = -0.78;
+      rHipX = -0.26;
+      lHipZ = -0.05;
+      rHipZ = 0.05;
+      lKneeX = 1.28;
+      rKneeX = 0.62;
+      lAnkleX = 0.15;
+      rAnkleX = 0.15;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+    }
+
+    hips.position.y = damp(hips.position.y, hipsY, 18, dt);
+    torsoPivot.position.y = damp(torsoPivot.position.y, torsoY, 16, dt);
+    const curBreath = damp(torsoMesh.scale.z, torsoBreathScale, 12, dt);
+    torsoMesh.scale.set(1 + (curBreath - 1) * 0.55, 1, curBreath);
+
+    hips.rotation.x = damp(hips.rotation.x, bodyPitch, 14, dt);
+    hips.rotation.z = damp(hips.rotation.z, bodyRoll, 12, dt);
+
+    headPivot.rotation.x = damp(headPivot.rotation.x, headPitch, 12, dt);
+    headPivot.rotation.y = damp(headPivot.rotation.y, headYaw, 8, dt);
+    headPivot.rotation.z = damp(headPivot.rotation.z, headRoll, 8, dt);
+
+    leftArm.shoulder.rotation.x = damp(leftArm.shoulder.rotation.x, lShoulderX, 16, dt);
+    rightArm.shoulder.rotation.x = damp(rightArm.shoulder.rotation.x, rShoulderX, 16, dt);
+    leftArm.shoulder.rotation.z = damp(leftArm.shoulder.rotation.z, lShoulderZ, 16, dt);
+    rightArm.shoulder.rotation.z = damp(rightArm.shoulder.rotation.z, rShoulderZ, 16, dt);
+    leftArm.elbow.rotation.x = damp(leftArm.elbow.rotation.x, lElbowX, 16, dt);
+    rightArm.elbow.rotation.x = damp(rightArm.elbow.rotation.x, rElbowX, 16, dt);
+    leftArm.elbow.rotation.z = damp(leftArm.elbow.rotation.z, lElbowZ, 16, dt);
+    rightArm.elbow.rotation.z = damp(rightArm.elbow.rotation.z, rElbowZ, 16, dt);
+
+    leftLeg.hip.rotation.x = damp(leftLeg.hip.rotation.x, lHipX, 16, dt);
+    rightLeg.hip.rotation.x = damp(rightLeg.hip.rotation.x, rHipX, 16, dt);
+    leftLeg.hip.rotation.z = damp(leftLeg.hip.rotation.z, lHipZ, 16, dt);
+    rightLeg.hip.rotation.z = damp(rightLeg.hip.rotation.z, rHipZ, 16, dt);
+    leftLeg.knee.rotation.x = damp(leftLeg.knee.rotation.x, lKneeX, 16, dt);
+    rightLeg.knee.rotation.x = damp(rightLeg.knee.rotation.x, rKneeX, 16, dt);
+    leftLeg.ankle.rotation.x = damp(leftLeg.ankle.rotation.x, lAnkleX, 16, dt);
+    rightLeg.ankle.rotation.x = damp(rightLeg.ankle.rotation.x, rAnkleX, 16, dt);
+    leftLeg.ankle.rotation.z = damp(leftLeg.ankle.rotation.z, lAnkleZ, 16, dt);
+    rightLeg.ankle.rotation.z = damp(rightLeg.ankle.rotation.z, rAnkleZ, 16, dt);
+    leftLeg.ankle.rotation.y = damp(leftLeg.ankle.rotation.y, lAnkleY, 16, dt);
+    rightLeg.ankle.rotation.y = damp(rightLeg.ankle.rotation.y, rAnkleY, 16, dt);
+  };
+
+  return {
+    root,
+    leftHandTip: leftArm.handTip,
+    rightHandTip: rightArm.handTip,
+    setSkin: applySkin,
+    getSkin: () => currentSkinId,
+    updatePose,
+    dispose: () => {
+      for (const g of geometries) g.dispose();
+      for (const m of materials) m.dispose();
+      activeTextures.torsoMap.dispose();
+      activeTextures.torsoEmissive.dispose();
+      activeTextures.limbMap.dispose();
+      activeTextures.limbEmissive.dispose();
+    },
+  };
+}

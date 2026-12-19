@@ -1,0 +1,6 @@
+{
+  "name": "swingverse",
+  "description": "Swing between towers through a painted city at sunset. Free in your browser: explore, or race the clock.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
