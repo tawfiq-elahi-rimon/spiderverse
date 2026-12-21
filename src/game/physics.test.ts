@@ -289,6 +289,7 @@ test('Moving Dhaka traffic vehicles deliver realistic speed & mass proportional 
   };
 
   const rickshawHit = testCollision({
+    id: 'rickshaw-test-0',
     kind: 'rickshaw',
     x: 11,
     y: 1.0,
@@ -302,6 +303,7 @@ test('Moving Dhaka traffic vehicles deliver realistic speed & mass proportional 
   });
 
   const busHit = testCollision({
+    id: 'bus-test-0',
     kind: 'bus',
     x: 11,
     y: 1.7,
@@ -360,5 +362,76 @@ test('West of Shewrapara has dense, solid collidable buildings balanced with Eas
     state.pos.x >= target.x + target.width * 0.5 + 1.1,
     `Player clipped into West-side building ${target.id}: x=${state.pos.x}, wall=${target.x + target.width * 0.5}`,
   );
+});
+
+test('Metro Rail train supports roof riding, unblocked knockback, and Left-Click superhero stopping power', () => {
+  const train = {
+    id: 'mrt6-test-1',
+    x: 2.6,
+    y: 14.32,
+    z: 0,
+    halfW: 1.65,
+    height: 4.15,
+    halfL: 52,
+    vx: 0,
+    vz: 38,
+    speed: 38,
+    dir: 1 as const,
+  };
+
+  // 1. Unblocked collision in front of oncoming high-speed train triggers knockback
+  const hitState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 50 }, Math.PI);
+  const hitEv = stepPlayerSimulation(
+    hitState,
+    emptyInput(),
+    [],
+    [],
+    -1,
+    1.0,
+    0.016,
+    DHAKA_LEVEL0_RADIUS_M,
+    [],
+    [train],
+  );
+  assert.equal(hitEv.trainHit, true, 'Expected unblocked oncoming Metro train to trigger trainHit');
+  assert.ok(hitState.knockbackTimer > 0.4, 'Expected knockback recovery timer after train impact');
+
+  // 2. Holding Left Click (stopHeld) in front of oncoming Metro train activates heroic braking!
+  const braceState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 58 }, Math.PI);
+  const braceEv = stepPlayerSimulation(
+    braceState,
+    emptyInput({ stopHeld: true }),
+    [],
+    [],
+    -1,
+    1.0,
+    0.016,
+    DHAKA_LEVEL0_RADIUS_M,
+    [],
+    [train],
+  );
+  assert.equal(braceState.stoppingActive, true, 'Expected stoppingActive when holding Left Click');
+  assert.equal(braceEv.brakingTargetKind, 'train', 'Expected train braking event');
+  assert.equal(braceEv.brakingTargetId, 'mrt6-test-1');
+  assert.equal(braceEv.trainHit, false, 'Bracing hero should not take unblocked knockback');
+
+  // 3. Landing on top of the Metro train roof supports standing & riding along!
+  const roofState = createInitialPlayerState({ x: 2.6, y: 18.6, z: 10 }, 0);
+  roofState.grounded = false;
+  roofState.vel.y = -2;
+  stepPlayerSimulation(
+    roofState,
+    emptyInput(),
+    [],
+    [],
+    -1,
+    1.0,
+    0.016,
+    DHAKA_LEVEL0_RADIUS_M,
+    [],
+    [train],
+  );
+  assert.equal(roofState.grounded, true, 'Expected hero to land safely on Metro train roof');
+  assert.ok(roofState.pos.z > 10.3, `Expected train roof to carry hero forward, got z=${roofState.pos.z}`);
 });
 

@@ -13,6 +13,7 @@ interface PauseModalProps {
   onRestart: () => void;
   onOpenSuitShop: () => void;
   onOpenZones: () => void;
+  onOpenFullMap?: () => void;
   onSelectCourse: (id: CourseId) => void;
   onSelectSky: (id: SkyPresetId) => void;
   onSelectQuality: (q: GraphicsQuality) => void;
@@ -37,6 +38,7 @@ export function PauseModal({
   onRestart,
   onOpenSuitShop,
   onOpenZones,
+  onOpenFullMap,
   onSelectCourse,
   onSelectSky,
   onSelectQuality,
@@ -92,7 +94,7 @@ export function PauseModal({
 
         {/* Primary Action Buttons (in Pause Mode) */}
         {!isSettingsOnly && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 mt-4">
             <button
               type="button"
               onClick={onResume}
@@ -102,6 +104,17 @@ export function PauseModal({
               <Play className="w-3.5 h-3.5 fill-current" />
               Resume
             </button>
+            {onOpenFullMap && (
+              <button
+                type="button"
+                onClick={onOpenFullMap}
+                data-testid="pause-live-map"
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/55 font-bold text-xs tracking-wider uppercase text-emerald-200 cursor-pointer"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-emerald-300" />
+                Live Map (M)
+              </button>
+            )}
             <button
               type="button"
               onClick={onRestart}
@@ -130,7 +143,7 @@ export function PauseModal({
             <button
               type="button"
               onClick={onReturnTitle}
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-white/5 hover:bg-white/10 border border-white/15 font-semibold text-xs tracking-wider uppercase text-white/75 cursor-pointer col-span-2 sm:col-span-1"
+              className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-white/5 hover:bg-white/10 border border-white/15 font-semibold text-xs tracking-wider uppercase text-white/75 cursor-pointer"
             >
               Menu
             </button>
@@ -249,20 +262,20 @@ export function PauseModal({
               <span className="font-mono font-bold text-sky-300">SPACE</span>
             </div>
             <div className="flex justify-between gap-2">
+              <span className="text-white/60">Stop Train / Vehicle</span>
+              <span className="font-mono font-bold text-[#fbbf24]">HOLD L-CLICK</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-white/60">Full Live Map</span>
+              <span className="font-mono font-bold text-emerald-300">M</span>
+            </div>
+            <div className="flex justify-between gap-2">
               <span className="text-white/60">Nose-Dive</span>
               <span className="font-mono font-bold text-[#f59e0b]">HOLD Q</span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-white/60">360° Camera</span>
               <span className="font-mono font-bold text-white">MOUSE</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-white/60">Snap to Gate</span>
-              <span className="font-mono font-bold text-white">F</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-white/60">Walk / Restart</span>
-              <span className="font-mono font-bold text-white">C / R</span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-white/60">Pause / Resume</span>

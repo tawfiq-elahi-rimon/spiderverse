@@ -24,6 +24,7 @@ interface GameHudProps {
   quotaExceeded: boolean;
   onPause: () => void;
   onOpenZones: () => void;
+  onOpenFullMap: () => void;
   onRestart: () => void;
   onCycleSky: () => void;
   onToggleMute: () => void;
@@ -41,6 +42,7 @@ export function GameHud({
   quotaExceeded,
   onPause,
   onOpenZones,
+  onOpenFullMap,
   onRestart,
   onCycleSky,
   onToggleMute,
@@ -101,7 +103,7 @@ export function GameHud({
 
       {/* TOP BAR */}
       <div className="flex items-start justify-between p-3 sm:p-5 gap-3">
-        {/* Top-Left: Real-Time Circular Google Maps Minimap + Course Timer */}
+        {/* Top-Left: Real-Time Circular Live Dhaka Minimap + Course Timer */}
         <div className="flex flex-col items-start gap-2.5">
           <DhakaGoogleMinimap
             playerLat={hud.playerLat}
@@ -114,7 +116,9 @@ export function GameHud({
             playerLevel={hud.playerLevel}
             nearBoundary={hud.nearBoundary}
             neighborhoodLabel={hud.neighborhoodLabel}
+            liveTrains={hud.liveTrains}
             quotaExceeded={quotaExceeded}
+            onOpenFullMap={onOpenFullMap}
           />
 
           {/* Course Timer & Gates readout for Mirpur 10 <-> Bijoy Sarani Run or Custom Course */}
@@ -274,7 +278,20 @@ export function GameHud({
           </div>
         )}
 
-        {!hud.nearBoundary && hud.actionBanner && (
+        {!hud.nearBoundary && hud.stoppingPrompt && (
+          <div
+            data-testid="stopping-prompt"
+            className={`px-4 py-1.5 rounded-[4px] border font-bold text-xs tracking-[0.14em] uppercase shadow-lg text-center whitespace-nowrap ${
+              hud.stoppingActive
+                ? 'bg-[#b91c1c]/95 border-[#fbbf24] text-white animate-pulse'
+                : 'bg-[#080d18]/92 border-[#f59e0b]/70 text-[#fbbf24]'
+            }`}
+          >
+            {hud.stoppingPrompt}
+          </div>
+        )}
+
+        {!hud.nearBoundary && !hud.stoppingPrompt && hud.actionBanner && (
           <div className="hidden sm:block px-4 py-1.5 rounded-[4px] bg-[#080d18]/90 border border-white/20 text-white font-semibold text-xs tracking-[0.16em] uppercase shadow-lg text-center whitespace-nowrap">
             {hud.actionBanner}
           </div>
@@ -308,22 +325,26 @@ export function GameHud({
           </div>
 
           {/* Desktop Keyboard + Mouse Controls Grid */}
-          <div className="hidden sm:grid grid-cols-4 gap-2 text-[11px]">
-            <div className="bg-white/5 rounded-[4px] px-2.5 py-1.5 border border-white/10">
+          <div className="hidden sm:grid grid-cols-5 gap-2 text-[11px]">
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
               <div className="font-bold text-[#f59e0b]">W A S D</div>
               <div className="text-white/80">Move & Wall-Run</div>
             </div>
-            <div className="bg-white/5 rounded-[4px] px-2.5 py-1.5 border border-white/10">
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
               <div className="font-bold text-[#ff4655]">HOLD E</div>
               <div className="text-white/80">Web-Swing</div>
             </div>
-            <div className="bg-white/5 rounded-[4px] px-2.5 py-1.5 border border-white/10">
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
               <div className="font-bold text-sky-300">SPACE</div>
-              <div className="text-white/80">Jump / Zip / Boost</div>
+              <div className="text-white/80">Jump / Zip</div>
             </div>
-            <div className="bg-white/5 rounded-[4px] px-2.5 py-1.5 border border-white/10">
-              <div className="font-bold text-emerald-300">SHIFT / Q</div>
-              <div className="text-white/80">Sprint · Nose-Dive</div>
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
+              <div className="font-bold text-[#fbbf24]">HOLD L-CLICK</div>
+              <div className="text-white/80">Stop Train/Car</div>
+            </div>
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
+              <div className="font-bold text-emerald-300">M / ESC</div>
+              <div className="text-white/80">Live Map · Pause</div>
             </div>
           </div>
 
@@ -334,14 +355,14 @@ export function GameHud({
               <span className="text-white/80">Move & Wall-Run</span>
             </div>
             <div className="bg-white/5 rounded-[4px] px-2 py-1 border border-white/10">
-              <span className="font-bold text-sky-300">DRAG RIGHT</span>{' '}
-              <span className="text-white/80">360° Look</span>
+              <span className="font-bold text-rose-300">HOLD STOP</span>{' '}
+              <span className="text-white/80">Stop Train/Car</span>
             </div>
           </div>
 
           <div className="hidden sm:flex items-center justify-between mt-2 text-[10px] font-medium text-white/65">
-            <span>MOUSE: 360° Camera Look (Auto-Locked)</span>
-            <span>ESC: Pause Menu & Unlock Cursor</span>
+            <span>MOUSE: 360° Camera Look · SHIFT: Sprint · Q: Dive</span>
+            <span>ESC: Pause Menu & Live Map</span>
           </div>
         </div>
       </div>
@@ -369,17 +390,19 @@ export function GameHud({
           <div className="flex items-center justify-between text-[10px] font-mono text-white/65 mt-1.5">
             <span>ALT {hud.altitudeM}M</span>
             <span>
-              {hud.inWater
-                ? 'IN WATER'
-                : hud.knockbackActive
-                  ? 'IMPACT'
-                  : hud.swinging
-                    ? 'SWINGING'
-                    : hud.diving
-                      ? 'DIVING'
-                      : hud.grounded
-                        ? 'ROOF/STREET'
-                        : 'AIRBORNE'}
+              {hud.stoppingActive
+                ? 'BRACING'
+                : hud.inWater
+                  ? 'IN WATER'
+                  : hud.knockbackActive
+                    ? 'IMPACT'
+                    : hud.swinging
+                      ? 'SWINGING'
+                      : hud.diving
+                        ? 'DIVING'
+                        : hud.grounded
+                          ? 'ROOF/STREET'
+                          : 'AIRBORNE'}
             </span>
           </div>
         </div>
@@ -387,7 +410,7 @@ export function GameHud({
 
       {/* SUBTLE COMPACT ONE-LINE CONTROLS HINT AT BOTTOM (desktop) */}
       <div className="hidden sm:flex fixed bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-[4px] bg-[#070b14]/82 border border-white/10 text-[10px] font-medium tracking-wide text-white/75 whitespace-nowrap">
-        WASD Move/Wall-Run · SHIFT Sprint · E Swing · SPACE Jump/Zip · Q Dive · MOUSE 360° Look · ESC Pause
+        WASD Move/Wall-Run · E Swing · SPACE Jump/Zip · LEFT CLICK (Hold) Stop Train/Vehicle · M Full Map · Q Dive · ESC Pause
       </div>
     </div>
   );

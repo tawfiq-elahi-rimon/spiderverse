@@ -1,10 +1,14 @@
 import { APIProvider, AdvancedMarker, Map as GoogleMap, useMap } from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { Maximize2 } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import {
   ALL_METRO_STATIONS,
   DHAKA_CENTER,
   getUnlockedStations,
 } from '../game/courses';
+import type { LiveTrainMapPoint } from '../game/types';
 
 interface DhakaGoogleMinimapProps {
   playerLat: number;
@@ -17,10 +21,13 @@ interface DhakaGoogleMinimapProps {
   playerLevel: number;
   nearBoundary: boolean;
   neighborhoodLabel: string;
+  liveTrains: LiveTrainMapPoint[];
   quotaExceeded: boolean;
+  onOpenFullMap: () => void;
 }
 
 const MAPS_ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
+const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 interface MinimalGooglePolyline {
   setMap: (map: unknown) => void;
@@ -41,10 +48,6 @@ interface MinimalGoogleMapsWindow {
   };
 }
 
-/**
- * Imperative Google Maps overlays: MRT Line 6 corridor polyline + dynamic Level-based circular Dhaka boundary.
- * Stored in useRef (never useState) and cleanly detached on unmount.
- */
 function DhakaMapOverlays({
   unlockedRadiusM,
   playerLevel,
@@ -78,7 +81,7 @@ function DhakaMapOverlays({
     const unlockedMrtLine = new gMaps.Polyline({
       path: unlockedPath,
       geodesic: true,
-      strokeColor: '#059669',
+      strokeColor: '#f97316',
       strokeOpacity: 0.96,
       strokeWeight: 3.6,
       map,
@@ -106,7 +109,6 @@ function DhakaMapOverlays({
     };
   }, [map]);
 
-  // Smoothly update dynamic boundary radius & unlocked MRT-6 polyline as player levels up
   useEffect(() => {
     const { boundaryCircle, unlockedMrtLine } = overlaysRef.current;
     if (boundaryCircle?.setRadius) {
@@ -120,9 +122,6 @@ function DhakaMapOverlays({
   return null;
 }
 
-/**
- * Smoothly keeps the live Google Roadmap centered on the hero's real-time Dhaka GPS coordinates.
- */
 function PlayerFollowCamera({ lat, lng }: { lat: number; lng: number }) {
   const map = useMap();
   useEffect(() => {
@@ -133,170 +132,167 @@ function PlayerFollowCamera({ lat, lng }: { lat: number; lng: number }) {
 }
 
 /**
- * Clean light/white minimalist Dhaka street-map fallback (matches Google Maps Roadmap look — NO dark radar or satellite).
+ * Real zero-API-key Leaflet + OpenStreetMap circular live minimap showing actual Dhaka streets,
+ * Bangla/English neighborhood names, MRT-6 route line, station dots, live Metro train markers,
+ * directional player arrow, and dynamic Level-based unlock boundary ring!
  */
-function DhakaFallbackRoadmap({
-  playerX,
-  playerZ,
+function DhakaLeafletMinimap({
+  playerLat,
+  playerLng,
   headingDeg,
   unlockedRadiusM,
   playerLevel,
-  nearBoundary,
+  liveTrains,
 }: {
-  playerX: number;
-  playerZ: number;
+  playerLat: number;
+  playerLng: number;
   headingDeg: number;
   unlockedRadiusM: number;
   playerLevel: number;
-  nearBoundary: boolean;
+  liveTrains: LiveTrainMapPoint[];
 }) {
-  const scale = 68 / 1150;
-  const cx = 80;
-  const cy = 80;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const boundaryRef = useRef<L.Circle | null>(null);
+  const unlockedLineRef = useRef<L.Polyline | null>(null);
+  const trainMarkersRef = useRef<Map<string, L.CircleMarker>>(new Map());
 
-  const toLocal = (wx: number, wz: number) => ({
-    x: cx + (wx - playerX) * scale,
-    y: cy + (wz - playerZ) * scale,
-  });
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
 
-  const centerPt = toLocal(0, 0);
-  const boundaryR = unlockedRadiusM * scale;
+    const map = L.map(el, {
+      center: [playerLat, playerLng],
+      zoom: 15,
+      zoomControl: false,
+      attributionControl: false,
+      dragging: false,
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
+      boxZoom: false,
+      keyboard: false,
+      touchZoom: false,
+    });
+    mapRef.current = map;
 
-  const unlockedStations = getUnlockedStations(playerLevel);
-  const stationPoints = ALL_METRO_STATIONS.map((s) => ({
-    ...s,
-    unlocked: s.unlockLevel <= playerLevel,
-    pt: toLocal(s.x, s.z),
-  }));
+    L.tileLayer(OSM_TILE_URL, { maxZoom: 19 }).addTo(map);
 
-  const fullPolyline = stationPoints.map((s) => `${s.pt.x.toFixed(1)},${s.pt.y.toFixed(1)}`).join(' ');
-  const unlockedPolyline = unlockedStations
-    .map((s) => {
-      const pt = toLocal(s.x, s.z);
-      return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
-    })
-    .join(' ');
+    // Full MRT-6 corridor
+    L.polyline(
+      ALL_METRO_STATIONS.map((s) => [s.lat, s.lng] as L.LatLngExpression),
+      { color: '#64748b', weight: 2.5, dashArray: '4 4', opacity: 0.75 },
+    ).addTo(map);
+
+    // Unlocked MRT-6 corridor
+    const unlockedLine = L.polyline(
+      getUnlockedStations(playerLevel).map((s) => [s.lat, s.lng] as L.LatLngExpression),
+      { color: '#f97316', weight: 4, opacity: 0.95 },
+    ).addTo(map);
+    unlockedLineRef.current = unlockedLine;
+
+    // Station dots
+    for (const st of ALL_METRO_STATIONS) {
+      L.circleMarker([st.lat, st.lng], {
+        radius: st.unlockLevel <= playerLevel ? 4 : 3,
+        fillColor: st.unlockLevel <= playerLevel ? '#f97316' : '#94a3b8',
+        color: '#ffffff',
+        weight: 1.5,
+        fillOpacity: 1,
+      }).addTo(map);
+    }
+
+    // Dynamic circular unlock boundary ring
+    const boundary = L.circle([DHAKA_CENTER.lat, DHAKA_CENTER.lng], {
+      radius: unlockedRadiusM,
+      color: '#ea580c',
+      weight: 2,
+      dashArray: '5 4',
+      fillColor: '#f59e0b',
+      fillOpacity: 0.05,
+      interactive: false,
+    }).addTo(map);
+    boundaryRef.current = boundary;
+
+    const timer = window.setTimeout(() => map.invalidateSize(), 60);
+
+    return () => {
+      window.clearTimeout(timer);
+      trainMarkersRef.current.clear();
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.setView([playerLat, playerLng], 15, { animate: false });
+
+    if (boundaryRef.current) {
+      boundaryRef.current.setRadius(unlockedRadiusM);
+    }
+    if (unlockedLineRef.current) {
+      unlockedLineRef.current.setLatLngs(
+        getUnlockedStations(playerLevel).map((s) => [s.lat, s.lng] as L.LatLngExpression),
+      );
+    }
+
+    for (const tr of liveTrains) {
+      const existing = trainMarkersRef.current.get(tr.id);
+      if (existing) {
+        existing.setLatLng([tr.lat, tr.lng]);
+      } else {
+        const marker = L.circleMarker([tr.lat, tr.lng], {
+          radius: 4.5,
+          fillColor: '#dc2626',
+          color: '#ffffff',
+          weight: 1.6,
+          fillOpacity: 1,
+        }).addTo(map);
+        trainMarkersRef.current.set(tr.id, marker);
+      }
+    }
+  }, [playerLat, playerLng, unlockedRadiusM, playerLevel, liveTrains]);
 
   return (
-    <svg viewBox="0 0 160 160" className="w-full h-full bg-[#f3f5f8]">
-      {/* Clean white Dhaka arterial street grid on light roadmap background */}
-      <g stroke="#ffffff" strokeWidth="3">
-        <line x1="0" y1="36" x2="160" y2="36" />
-        <line x1="0" y1="80" x2="160" y2="80" />
-        <line x1="0" y1="124" x2="160" y2="124" />
-        <line x1="36" y1="0" x2="36" y2="160" />
-        <line x1="80" y1="0" x2="80" y2="160" />
-        <line x1="124" y1="0" x2="124" y2="160" />
-      </g>
-      <g stroke="#dce3ec" strokeWidth="1">
-        <line x1="0" y1="36" x2="160" y2="36" />
-        <line x1="0" y1="80" x2="160" y2="80" />
-        <line x1="0" y1="124" x2="160" y2="124" />
-        <line x1="36" y1="0" x2="36" y2="160" />
-        <line x1="80" y1="0" x2="80" y2="160" />
-        <line x1="124" y1="0" x2="124" y2="160" />
-      </g>
-
-      {/* Agargaon Lake (soft roadmap water blue) */}
-      {(() => {
-        const lk = toLocal(620, 880);
-        return (
-          <ellipse
-            cx={lk.x}
-            cy={lk.y}
-            rx={15}
-            ry={18}
-            fill="#aadaff"
-            stroke="#7ec4fa"
-            strokeWidth="1"
+    <div className="relative w-full h-full">
+      <div ref={containerRef} className="w-full h-full pointer-events-none" />
+      {/* Center rotating Spider-Man directional arrow */}
+      <div
+        className="absolute inset-0 flex items-center justify-center pointer-events-none z-[500]"
+        style={{ transform: `rotate(${headingDeg}deg)` }}
+      >
+        <svg viewBox="0 0 24 24" className="w-5 h-5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.8)]">
+          <polygon
+            points="12,2 20,20 12,15 4,20"
+            fill="#e11d36"
+            stroke="#ffffff"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
           />
-        );
-      })()}
-
-      {/* Old Tejgaon Airfield green park patch */}
-      {(() => {
-        const tf = toLocal(980, 1520);
-        return (
-          <rect
-            x={tf.x - 14}
-            y={tf.y - 40}
-            width="28"
-            height="80"
-            fill="#cbeac5"
-            stroke="#9cd792"
-            strokeWidth="1"
-            transform={`rotate(-8 ${tf.x} ${tf.y})`}
-          />
-        );
-      })()}
-
-      {/* Dynamic circular unlock boundary ring */}
-      <circle
-        cx={centerPt.x}
-        cy={centerPt.y}
-        r={boundaryR}
-        fill="none"
-        stroke={nearBoundary ? '#dc2626' : '#ea580c'}
-        strokeWidth="1.8"
-        strokeDasharray="4 3"
-      />
-
-      {/* Full future MRT Line 6 corridor */}
-      <polyline
-        points={fullPolyline}
-        fill="none"
-        stroke="#94a3b8"
-        strokeWidth="2"
-        strokeDasharray="3 3"
-      />
-
-      {/* Unlocked MRT Line 6 corridor (crisp Dhaka Metro emerald) */}
-      <polyline
-        points={unlockedPolyline}
-        fill="none"
-        stroke="#059669"
-        strokeWidth="3.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      {/* Metro Station dots */}
-      {stationPoints.map((st) => (
-        <g key={st.id}>
-          <circle
-            cx={st.pt.x}
-            cy={st.pt.y}
-            r={st.unlocked ? '3.4' : '2.3'}
-            fill={st.unlocked ? '#ffffff' : '#cbd5e1'}
-            stroke={st.unlocked ? '#047857' : '#64748b'}
-            strokeWidth="1.4"
-          />
-        </g>
-      ))}
-
-      {/* Rotating Hero directional arrow at center */}
-      <g transform={`translate(${cx}, ${cy}) rotate(${headingDeg})`}>
-        <polygon points="0,-10 6,7 0,3.5 -6,7" fill="#e11d36" stroke="#ffffff" strokeWidth="1.6" />
-      </g>
-    </svg>
+        </svg>
+      </div>
+    </div>
   );
 }
 
 export function DhakaGoogleMinimap({
   playerLat,
   playerLng,
-  playerX,
-  playerZ,
   playerYaw,
   distanceFromCenterM,
   unlockedRadiusM,
   playerLevel,
   nearBoundary,
   neighborhoodLabel,
+  liveTrains,
   quotaExceeded,
+  onOpenFullMap,
 }: DhakaGoogleMinimapProps) {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
-  const hasValidKey = Boolean(apiKey && apiKey.trim().length > 8 && !apiKey.includes('MY_GOOGLE_MAPS_API_KEY'));
+  const hasValidKey = Boolean(
+    apiKey && apiKey.trim().length > 8 && !apiKey.includes('MY_GOOGLE_MAPS_API_KEY'),
+  );
   const useLiveGoogleMaps = hasValidKey && !quotaExceeded;
 
   const headingDeg = useMemo(() => {
@@ -308,13 +304,16 @@ export function DhakaGoogleMinimap({
 
   return (
     <div
-      className="pointer-events-none flex flex-col items-start gap-1.5"
+      className="pointer-events-auto flex flex-col items-start gap-1.5"
       data-testid="dhaka-minimap"
     >
-      {/* Clean Light Standard Google Roadmap Circular Mini-Map (NO satellite view!) */}
-      <div
-        className={`relative w-[138px] h-[138px] sm:w-[158px] sm:h-[158px] rounded-full overflow-hidden border-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] bg-[#f3f5f8] ${
-          nearBoundary ? 'border-[#ef4444]' : 'border-white/90'
+      {/* Real Live Dhaka Circular Mini-Map (Click to expand Full-Screen Map!) */}
+      <button
+        type="button"
+        onClick={onOpenFullMap}
+        title="Click to open Full-Screen Live Dhaka Map [M]"
+        className={`relative w-[138px] h-[138px] sm:w-[158px] sm:h-[158px] rounded-full overflow-hidden border-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] bg-[#e8edf2] cursor-pointer text-left ${
+          nearBoundary ? 'border-[#ef4444]' : 'border-white/90 hover:border-[#f59e0b]'
         }`}
       >
         {useLiveGoogleMaps ? (
@@ -334,7 +333,6 @@ export function DhakaGoogleMinimap({
               <DhakaMapOverlays unlockedRadiusM={unlockedRadiusM} playerLevel={playerLevel} />
               <PlayerFollowCamera lat={playerLat} lng={playerLng} />
 
-              {/* Elevated Dhaka Metro Rail (MRT-6) Station Pins */}
               {ALL_METRO_STATIONS.map((st) => {
                 const unlocked = st.unlockLevel <= playerLevel;
                 return (
@@ -342,7 +340,7 @@ export function DhakaGoogleMinimap({
                     <div
                       className={`rounded-full border shadow-sm ${
                         unlocked
-                          ? 'w-2.5 h-2.5 bg-emerald-600 border-white'
+                          ? 'w-2.5 h-2.5 bg-orange-500 border-white'
                           : 'w-2 h-2 bg-slate-400 border-white'
                       }`}
                     />
@@ -350,7 +348,12 @@ export function DhakaGoogleMinimap({
                 );
               })}
 
-              {/* Real-time rotating hero directional arrow */}
+              {liveTrains.map((tr) => (
+                <AdvancedMarker key={tr.id} position={{ lat: tr.lat, lng: tr.lng }} zIndex={40}>
+                  <div className="w-2.5 h-2.5 rounded-sm bg-red-600 border border-white shadow" />
+                </AdvancedMarker>
+              ))}
+
               <AdvancedMarker position={{ lat: playerLat, lng: playerLng }} zIndex={50}>
                 <div
                   style={{ transform: `rotate(${headingDeg}deg)` }}
@@ -370,24 +373,35 @@ export function DhakaGoogleMinimap({
             </GoogleMap>
           </APIProvider>
         ) : (
-          <DhakaFallbackRoadmap
-            playerX={playerX}
-            playerZ={playerZ}
+          <DhakaLeafletMinimap
+            playerLat={playerLat}
+            playerLng={playerLng}
             headingDeg={headingDeg}
             unlockedRadiusM={unlockedRadiusM}
             playerLevel={playerLevel}
-            nearBoundary={nearBoundary}
+            liveTrains={liveTrains}
           />
         )}
 
         {/* Crisp N compass tick */}
-        <div className="absolute top-1 left-1/2 -translate-x-1/2 px-1.5 rounded bg-white/95 border border-slate-300 text-[9px] font-bold tracking-wider text-slate-900 shadow-sm">
+        <div className="absolute top-1 left-1/2 -translate-x-1/2 z-[600] px-1.5 rounded bg-white/95 border border-slate-300 text-[9px] font-bold tracking-wider text-slate-900 shadow-sm pointer-events-none">
           N
         </div>
-      </div>
+      </button>
+
+      {/* Compact Full-Screen Live Map Button directly underneath minimap */}
+      <button
+        type="button"
+        onClick={onOpenFullMap}
+        data-testid="open-fullscreen-map-btn"
+        className="flex items-center justify-center gap-1.5 w-[138px] sm:w-[158px] py-1 px-2.5 rounded-[4px] bg-[#080d18]/92 hover:bg-[#131c30] border border-white/20 hover:border-[#f59e0b]/70 text-[10px] font-bold tracking-wider text-white shadow-lg transition-colors cursor-pointer"
+      >
+        <Maximize2 className="w-3 h-3 text-[#f59e0b]" />
+        <span>বড় ম্যাপ · Full Map (M)</span>
+      </button>
 
       {/* Compact Editorial Dhaka Neighborhood & Dynamic Level Radius Readout */}
-      <div className="bg-[#080d18]/90 border border-white/15 rounded-[4px] px-2.5 py-1.5 shadow-lg max-w-[205px]">
+      <div className="pointer-events-none bg-[#080d18]/90 border border-white/15 rounded-[4px] px-2.5 py-1.5 shadow-lg max-w-[205px]">
         <div className="text-[10px] font-bold tracking-[0.14em] uppercase text-[#f59e0b] truncate">
           {neighborhoodLabel}
         </div>
@@ -398,7 +412,7 @@ export function DhakaGoogleMinimap({
         </div>
         <div className="text-[9px] font-semibold tracking-wider uppercase mt-0.5 text-white/60">
           ZONE LV {playerLevel}:{' '}
-          <span className={nearBoundary ? 'text-[#ff5252]' : 'text-emerald-300'}>
+          <span className={nearBoundary ? 'text-rose-400 font-bold' : 'text-emerald-300'}>
             {(distanceFromCenterM / 1000).toFixed(2)} / {(unlockedRadiusM / 1000).toFixed(2)} KM
           </span>
         </div>

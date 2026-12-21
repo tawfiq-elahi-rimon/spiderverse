@@ -108,6 +108,7 @@ export interface BuildingBox {
 }
 
 export interface VehicleCollider {
+  id: string;
   kind: 'bus' | 'cng' | 'car' | 'rickshaw' | 'bike';
   x: number;
   y: number;
@@ -118,6 +119,29 @@ export interface VehicleCollider {
   vx: number;
   vz: number;
   speed: number;
+}
+
+export interface TrainCollider {
+  id: string;
+  x: number;
+  y: number; // deck floor y (~14.32)
+  z: number;
+  halfW: number; // ~1.65
+  height: number; // ~4.1
+  halfL: number; // ~52 (6 coaches)
+  vx: number;
+  vz: number;
+  speed: number;
+  dir: -1 | 1;
+}
+
+export interface LiveTrainMapPoint {
+  id: string;
+  lat: number;
+  lng: number;
+  dir: -1 | 1;
+  speedKmh: number;
+  label: string;
 }
 
 export interface Checkpoint {
@@ -162,6 +186,12 @@ export interface PlayerSimState {
   swinging: boolean;
   diving: boolean;
   sprinting: boolean;
+  /** True while holding Left Click to brace and stop an oncoming Metro train or street vehicle. */
+  stoppingActive: boolean;
+  /** Target currently being braked by superhero stopping power. */
+  stoppingTargetKind: 'none' | 'train' | 'vehicle';
+  /** 0..1 visual intensity of braking strain against oncoming train/vehicle. */
+  stoppingIntensity: number;
   steerBank: number;
   knockbackTimer: number;
   knockbackStrength: number;
@@ -198,6 +228,8 @@ export interface InputSnapshot {
   jumpHeld: boolean;
   jumpJustPressed: boolean;
   diveHeld: boolean;
+  /** Hold Left Mouse Click (or mobile STOP button) to brace and stop oncoming Metro trains / vehicles. */
+  stopHeld?: boolean;
   snapCameraJustPressed: boolean;
 }
 
@@ -208,6 +240,9 @@ export interface HudSnapshot {
   diving: boolean;
   inWater: boolean;
   knockbackActive: boolean;
+  stoppingActive: boolean;
+  stoppingTargetKind: 'none' | 'train' | 'vehicle';
+  stoppingPrompt: string | null;
   wallClimbing: boolean;
   wallRunMode: 'none' | 'vertical' | 'horizontal';
   grounded: boolean;
@@ -234,6 +269,7 @@ export interface HudSnapshot {
   nearBoundary: boolean;
   boundaryNotice: string;
   neighborhoodLabel: string;
+  liveTrains: LiveTrainMapPoint[];
   courseId: CourseId;
   courseName: string;
   momentumNorm: number;

@@ -19,11 +19,94 @@ interface SuitTextureBundle {
   torsoEmissive: THREE.CanvasTexture;
   limbMap: THREE.CanvasTexture;
   limbEmissive: THREE.CanvasTexture;
+  headMap: THREE.CanvasTexture | null;
+  webAccentMap: THREE.CanvasTexture | null;
+}
+
+function drawScallopedWebGrid(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  colStep = 26,
+  rowStep = 26,
+  lineWidth = 2.2,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, w, h);
+  ctx.clip();
+  ctx.strokeStyle = '#111218';
+  ctx.lineWidth = lineWidth;
+  for (let x = x0; x <= x0 + w; x += colStep) {
+    ctx.beginPath();
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x, y0 + h);
+    ctx.stroke();
+  }
+  for (let y = y0; y <= y0 + h; y += rowStep) {
+    for (let x = x0; x < x0 + w; x += colStep) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + colStep * 0.5, y + rowStep * 0.28, x + colStep, y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawClassicSpiderEmblem(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  color: string,
+  scale: number,
+  outline?: string,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+
+  if (outline) {
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 10;
+  }
+  ctx.fillStyle = color;
+
+  // Cephalothorax + sleek pointed abdomen
+  ctx.beginPath();
+  ctx.ellipse(0, -18, 9.5, 11.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 14, 14, 24, 0, 0, Math.PI * 2);
+  if (outline) ctx.stroke();
+  ctx.fill();
+
+  // 8 crisp angular comic spider legs
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 6.2;
+  const legs: Array<[number, number, number, number, number, number]> = [
+    [-6, -12, -26, -34, -32, -62],
+    [-8, -5, -36, -18, -46, -46],
+    [-8, 5, -38, 16, -42, 48],
+    [-6, 13, -28, 36, -24, 66],
+  ];
+  for (const side of [-1, 1]) {
+    for (const [x0, y0, x1, y1, x2, y2] of legs) {
+      ctx.beginPath();
+      ctx.moveTo(x0 * side, y0);
+      ctx.lineTo(x1 * side, y1);
+      ctx.lineTo(x2 * side, y2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 /**
  * Generates crisp procedural canvas albedo + emissive textures tailored precisely to each of the
- * 5 reference skins (Skyline Runner, Shadow Vector, Aero Striker, Eclipse Pulse, Solar Apex Armor).
+ * 5 skins — featuring the classic crimson-red & cobalt-blue webbed Spider-Man suit as default!
  */
 function createSuitTextures(skinId: SkinId): SuitTextureBundle {
   const skin = getSkinById(skinId);
@@ -42,7 +125,7 @@ function createSuitTextures(skinId: SkinId): SuitTextureBundle {
   ectx.fillRect(0, 0, 512, 512);
 
   // Base suit color
-  ctx.fillStyle = skin.secondaryColor;
+  ctx.fillStyle = skinId === 'skyline-runner' ? '#123886' : skin.secondaryColor;
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle athletic micro-weave / tactical carbon grain
@@ -62,37 +145,64 @@ function createSuitTextures(skinId: SkinId): SuitTextureBundle {
   };
 
   if (skinId === 'skyline-runner') {
-    // Red upper chest & back V-yoke matching Reference 1
-    drawFrontBack((cx) => {
-      ctx.fillStyle = '#d9262e';
-      ctx.beginPath();
-      ctx.moveTo(cx - 115, 0);
-      ctx.lineTo(cx + 115, 0);
-      ctx.lineTo(cx + 84, 190);
-      ctx.lineTo(cx, 315);
-      ctx.lineTo(cx - 84, 190);
-      ctx.closePath();
-      ctx.fill();
+    // Classic Spider-Man Suit: Vibrant crimson-red webbed chest/shoulders/belt + deep cobalt-blue sides
+    // + crisp BLACK chest spider emblem & bright RED back spider emblem (matching attached references!)
+    const redGrad = ctx.createLinearGradient(0, 0, 0, 512);
+    redGrad.addColorStop(0, '#e31e2b');
+    redGrad.addColorStop(0.55, '#cc1824');
+    redGrad.addColorStop(1, '#ab131e');
 
-      // Sky-blue diagonal athletic side stripes bordering the V
-      ctx.strokeStyle = '#64b2f0';
-      ctx.lineWidth = 18;
+    // Upper shoulder yoke
+    ctx.fillStyle = redGrad;
+    ctx.fillRect(0, 0, 512, 118);
+    drawScallopedWebGrid(ctx, 0, 0, 512, 118, 24, 24, 2.2);
+
+    // Classic V-tapered webbed front & back torso panels
+    drawFrontBack((cx, isFront) => {
+      ctx.save();
       ctx.beginPath();
-      ctx.moveTo(cx - 98, 175);
-      ctx.lineTo(cx - 56, 330);
-      ctx.lineTo(cx - 46, 512);
-      ctx.moveTo(cx + 98, 175);
-      ctx.lineTo(cx + 56, 330);
-      ctx.lineTo(cx + 46, 512);
+      ctx.moveTo(cx - 118, 95);
+      ctx.lineTo(cx + 118, 95);
+      ctx.lineTo(cx + 88, 245);
+      ctx.lineTo(cx + 66, 445);
+      ctx.lineTo(cx, 495);
+      ctx.lineTo(cx - 66, 445);
+      ctx.lineTo(cx - 88, 245);
+      ctx.closePath();
+      ctx.fillStyle = redGrad;
+      ctx.fill();
+      ctx.clip();
+      drawScallopedWebGrid(ctx, cx - 122, 92, 244, 410, 24, 26, 2.2);
+      ctx.restore();
+
+      // Crisp dark seam outlining red panel against cobalt-blue sides
+      ctx.strokeStyle = '#11131a';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 116, 118);
+      ctx.lineTo(cx - 88, 245);
+      ctx.lineTo(cx - 66, 445);
+      ctx.lineTo(cx, 495);
+      ctx.lineTo(cx + 66, 445);
+      ctx.lineTo(cx + 88, 245);
+      ctx.lineTo(cx + 116, 118);
       ctx.stroke();
+
+      if (isFront) {
+        drawClassicSpiderEmblem(ctx, cx, 232, '#0d0f16', 1.12);
+      } else {
+        // Bold classic bright-red back spider emblem with dark outline
+        drawClassicSpiderEmblem(ctx, cx, 242, '#ef2333', 1.28, '#0c0e14');
+      }
     });
 
-    // Crisp sky-blue waist belt band
-    ctx.fillStyle = '#64b2f0';
-    ctx.fillRect(0, 442, 512, 34);
-    ctx.fillStyle = '#182438';
-    ctx.fillRect(0, 440, 512, 5);
-    ctx.fillRect(0, 474, 512, 5);
+    // Red webbed waist belt wrap
+    ctx.fillStyle = redGrad;
+    ctx.fillRect(0, 446, 512, 46);
+    drawScallopedWebGrid(ctx, 0, 446, 512, 46, 24, 24, 2.0);
+    ctx.fillStyle = '#11131a';
+    ctx.fillRect(0, 444, 512, 4);
+    ctx.fillRect(0, 490, 512, 4);
   } else if (skinId === 'shadow-vector') {
     // Matte charcoal segmented tactical chest & crimson-red piping matching Reference 2
     drawFrontBack((cx) => {
@@ -282,15 +392,29 @@ function createSuitTextures(skinId: SkinId): SuitTextureBundle {
   lectx.fillStyle = '#000000';
   lectx.fillRect(0, 0, 256, 256);
 
-  lctx.fillStyle = skin.secondaryColor;
+  lctx.fillStyle = skinId === 'skyline-runner' ? '#123886' : skin.secondaryColor;
   lctx.fillRect(0, 0, 256, 256);
 
   if (skinId === 'skyline-runner') {
-    lctx.fillStyle = '#64b2f0';
-    lctx.fillRect(108, 0, 40, 256);
-    lctx.fillStyle = '#142038';
-    lctx.fillRect(104, 0, 5, 256);
-    lctx.fillRect(147, 0, 5, 256);
+    // Deep cobalt-blue micro-textured athletic weave + sleek crimson-red webbed outer strip
+    lctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    lctx.lineWidth = 1;
+    for (let i = 0; i < 256; i += 8) {
+      lctx.beginPath();
+      lctx.moveTo(0, i);
+      lctx.lineTo(256, i);
+      lctx.stroke();
+      lctx.beginPath();
+      lctx.moveTo(i, 0);
+      lctx.lineTo(i, 256);
+      lctx.stroke();
+    }
+    lctx.fillStyle = '#d91d2a';
+    lctx.fillRect(96, 0, 64, 256);
+    drawScallopedWebGrid(lctx, 96, 0, 64, 256, 16, 22, 1.9);
+    lctx.fillStyle = '#11131a';
+    lctx.fillRect(94, 0, 3.5, 256);
+    lctx.fillRect(158, 0, 3.5, 256);
   } else if (skinId === 'shadow-vector') {
     lctx.fillStyle = '#e01e37';
     lctx.fillRect(120, 0, 14, 256);
@@ -318,6 +442,59 @@ function createSuitTextures(skinId: SkinId): SuitTextureBundle {
     lectx.fillRect(122, 30, 12, 190);
   }
 
+  let headMap: THREE.CanvasTexture | null = null;
+  let webAccentMap: THREE.CanvasTexture | null = null;
+
+  if (skinId === 'skyline-runner') {
+    // Radial Spider-Man Mask Texture (512x512, u=0.5 is exact front nose bridge!)
+    const hCanvas = document.createElement('canvas');
+    hCanvas.width = 512;
+    hCanvas.height = 512;
+    const hctx = hCanvas.getContext('2d')!;
+    const hGrad = hctx.createLinearGradient(0, 0, 0, 512);
+    hGrad.addColorStop(0, '#e3202d');
+    hGrad.addColorStop(0.55, '#cc1824');
+    hGrad.addColorStop(1, '#a9121d');
+    hctx.fillStyle = hGrad;
+    hctx.fillRect(0, 0, 512, 512);
+
+    // Scalloped horizontal web rings across the sculpted cranium & jawline
+    drawScallopedWebGrid(hctx, 0, 0, 512, 512, 32, 36, 2.4);
+
+    // Extra radial web spokes emanating from the nose bridge (cx=256, cy=246)
+    hctx.strokeStyle = '#111218';
+    hctx.lineWidth = 2.4;
+    const noseX = 256;
+    const noseY = 246;
+    for (let a = 0; a < 12; a++) {
+      const ang = (a / 12) * Math.PI * 2;
+      hctx.beginPath();
+      hctx.moveTo(noseX, noseY);
+      hctx.lineTo(noseX + Math.cos(ang) * 260, noseY + Math.sin(ang) * 260);
+      hctx.stroke();
+    }
+    headMap = new THREE.CanvasTexture(hCanvas);
+    headMap.colorSpace = THREE.SRGBColorSpace;
+
+    // Crimson-red webbed fabric map for gloves, gauntlets, boots & lower shins
+    const wCanvas = document.createElement('canvas');
+    wCanvas.width = 256;
+    wCanvas.height = 256;
+    const wctx = wCanvas.getContext('2d')!;
+    const wGrad = wctx.createLinearGradient(0, 0, 0, 256);
+    wGrad.addColorStop(0, '#e3202d');
+    wGrad.addColorStop(0.5, '#cc1824');
+    wGrad.addColorStop(1, '#ab131e');
+    wctx.fillStyle = wGrad;
+    wctx.fillRect(0, 0, 256, 256);
+    drawScallopedWebGrid(wctx, 0, 0, 256, 256, 26, 26, 2.3);
+    webAccentMap = new THREE.CanvasTexture(wCanvas);
+    webAccentMap.colorSpace = THREE.SRGBColorSpace;
+    webAccentMap.wrapS = THREE.RepeatWrapping;
+    webAccentMap.wrapT = THREE.RepeatWrapping;
+    webAccentMap.repeat.set(2, 2);
+  }
+
   const torsoMap = new THREE.CanvasTexture(tCanvas);
   torsoMap.colorSpace = THREE.SRGBColorSpace;
   const torsoEmissive = new THREE.CanvasTexture(teCanvas);
@@ -325,7 +502,7 @@ function createSuitTextures(skinId: SkinId): SuitTextureBundle {
   limbMap.colorSpace = THREE.SRGBColorSpace;
   const limbEmissive = new THREE.CanvasTexture(leCanvas);
 
-  return { torsoMap, torsoEmissive, limbMap, limbEmissive };
+  return { torsoMap, torsoEmissive, limbMap, limbEmissive, headMap, webAccentMap };
 }
 
 interface AnatomicalSlice {
@@ -847,8 +1024,17 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   const primaryMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: '#d9262e',
-      roughness: 0.36,
-      metalness: 0.25,
+      roughness: 0.42,
+      metalness: 0.14,
+    }),
+  );
+
+  const headMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: activeTextures.headMap,
+      roughness: 0.44,
+      metalness: 0.12,
     }),
   );
 
@@ -1049,7 +1235,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   headPivot.position.set(0, 0.742, 0.014);
   torsoPivot.add(headPivot);
 
-  const headMesh = new THREE.Mesh(trackGeo(createSculptedHumanHeadGeometry()), primaryMat);
+  const headMesh = new THREE.Mesh(trackGeo(createSculptedHumanHeadGeometry()), headMat);
   headMesh.castShadow = true;
   headPivot.add(headMesh);
 
@@ -1060,7 +1246,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   );
   headPivot.add(faceplateMesh);
 
-  // Visor Variant 1: Flush Contoured Dark Aero Visor (Skyline Runner)
+  // Visor Variant 1: Flush Contoured Dark Aero Visor (reserved for visor skins)
   const fullVisorGroup = new THREE.Group();
   const visorShell = new THREE.Mesh(
     trackGeo(createContouredHeadShell(-0.016, 0.056, 0.92, 0.0055)),
@@ -1069,29 +1255,29 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   fullVisorGroup.add(visorShell);
   headPivot.add(fullVisorGroup);
 
-  // Visor Variant 2: Expressive Angular Eye Lenses Conformed Flush to Brow & Cheekbone Curve
-  // (Shadow Vector red-rimmed white, Eclipse Pulse cyan glow, Solar Apex gold glow!)
+  // Visor Variant 2: Large Expressive Angled Spider-Man Eye Lenses with Thick Frames
+  // (Classic white w/ black rim on default suit, Shadow Vector red-rimmed, Eclipse cyan, Solar gold!)
   const lensesGroup = new THREE.Group();
   const lensShape = new THREE.Shape();
-  lensShape.moveTo(0.010, -0.012);
-  lensShape.lineTo(0.070, 0.030);
-  lensShape.lineTo(0.062, -0.018);
-  lensShape.lineTo(0.020, -0.030);
+  lensShape.moveTo(0.008, -0.015);
+  lensShape.quadraticCurveTo(0.036, 0.018, 0.078, 0.038);
+  lensShape.quadraticCurveTo(0.078, -0.010, 0.064, -0.025);
+  lensShape.quadraticCurveTo(0.034, -0.038, 0.008, -0.015);
   lensShape.closePath();
   const lensGeo = trackGeo(new THREE.ShapeGeometry(lensShape));
   for (const side of [-1, 1]) {
     const rim = new THREE.Mesh(lensGeo, lensRimMat);
-    rim.position.set(side * 0.005, 0.024, 0.132);
-    rim.scale.set(side * 1.12, 1.08, 1);
+    rim.position.set(side * 0.005, 0.022, 0.132);
+    rim.scale.set(side * 1.18, 1.16, 1);
     rim.rotation.y = side * 0.34;
-    rim.rotation.x = -0.06;
+    rim.rotation.x = -0.05;
     lensesGroup.add(rim);
 
     const inner = new THREE.Mesh(lensGeo, lensMat);
-    inner.position.set(side * 0.006, 0.024, 0.135);
-    inner.scale.set(side * 0.9, 0.85, 1);
+    inner.position.set(side * 0.008, 0.022, 0.1355);
+    inner.scale.set(side * 0.88, 0.84, 1);
     inner.rotation.y = side * 0.34;
-    inner.rotation.x = -0.06;
+    inner.rotation.x = -0.05;
     lensesGroup.add(inner);
   }
   headPivot.add(lensesGroup);
@@ -1259,25 +1445,38 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     prev.torsoEmissive.dispose();
     prev.limbMap.dispose();
     prev.limbEmissive.dispose();
+    prev.headMap?.dispose();
+    prev.webAccentMap?.dispose();
 
-    primaryMat.color.set(skin.primaryColor);
-    primaryMat.roughness = skin.id === 'eclipse-pulse' ? 0.28 : skin.armorRoughness;
-    primaryMat.metalness = skin.id === 'eclipse-pulse' ? 0.52 : skin.armorMetalness;
+    const isClassicSpider = skin.id === 'skyline-runner';
 
-    secondaryMat.color.set(skin.secondaryColor);
+    primaryMat.map = activeTextures.webAccentMap;
+    primaryMat.color.set(isClassicSpider ? '#ffffff' : skin.primaryColor);
+    primaryMat.roughness = skin.id === 'eclipse-pulse' ? 0.28 : isClassicSpider ? 0.44 : skin.armorRoughness;
+    primaryMat.metalness = skin.id === 'eclipse-pulse' ? 0.52 : isClassicSpider ? 0.12 : skin.armorMetalness;
+    primaryMat.needsUpdate = true;
+
+    headMat.map = activeTextures.headMap;
+    headMat.color.set(isClassicSpider ? '#ffffff' : skin.primaryColor);
+    headMat.roughness = isClassicSpider ? 0.44 : primaryMat.roughness;
+    headMat.metalness = isClassicSpider ? 0.12 : primaryMat.metalness;
+    headMat.needsUpdate = true;
+
+    secondaryMat.color.set(isClassicSpider ? '#123886' : skin.secondaryColor);
     secondaryMat.roughness = skin.suitRoughness;
     secondaryMat.metalness = skin.suitMetalness;
 
-    armorMat.color.set(skin.accentColor);
+    armorMat.color.set(isClassicSpider ? '#cc1824' : skin.accentColor);
     armorMat.roughness = skin.armorRoughness;
     armorMat.metalness = skin.armorMetalness;
 
-    trimMat.color.set(skin.trimColor);
+    trimMat.color.set(isClassicSpider ? '#cc1824' : skin.trimColor);
+    beltMesh.visible = !isClassicSpider;
 
-    if (skin.id === 'skyline-runner') {
-      soleMat.color.set('#f1f5f9');
-      leftLeg.shinArmor.visible = false;
-      rightLeg.shinArmor.visible = false;
+    if (isClassicSpider) {
+      soleMat.color.set('#b81420');
+      leftLeg.shinArmor.visible = true;
+      rightLeg.shinArmor.visible = true;
     } else if (skin.id === 'shadow-vector') {
       soleMat.color.set('#e01e37');
       leftLeg.shinArmor.visible = true;
@@ -1306,13 +1505,21 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     }
 
     // Flush helmet visor / lenses style per skin
-    fullVisorGroup.visible = skin.id === 'skyline-runner';
+    fullVisorGroup.visible = false;
     lensesGroup.visible =
-      skin.id === 'shadow-vector' || skin.id === 'eclipse-pulse' || skin.id === 'solar-apex';
+      isClassicSpider ||
+      skin.id === 'shadow-vector' ||
+      skin.id === 'eclipse-pulse' ||
+      skin.id === 'solar-apex';
     visorStripGroup.visible = skin.id === 'aero-striker';
     faceplateMesh.visible = skin.id === 'solar-apex';
 
-    if (skin.id === 'shadow-vector') {
+    if (isClassicSpider) {
+      lensMat.color.set('#ffffff');
+      lensMat.emissive.set('#e8f4ff');
+      lensMat.emissiveIntensity = 0.35;
+      lensRimMat.color.set('#0b0d14');
+    } else if (skin.id === 'shadow-vector') {
       lensMat.color.set('#f8fafc');
       lensMat.emissive.set('#ffffff');
       lensMat.emissiveIntensity = 0.55;
@@ -1333,10 +1540,10 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       lensRimMat.color.set('#1a1d24');
     }
 
-    // Sculpted 3D Chest & Back Emblems per skin
-    chevronGroup.visible = skin.id === 'skyline-runner';
+    // Sculpted 3D Chest & Back Emblems per skin (classic spider emblems are crisp on torsoMap)
+    chevronGroup.visible = false;
     wingGroup.visible = skin.id === 'shadow-vector' || skin.id === 'solar-apex';
-    if (skin.id === 'skyline-runner') {
+    if (isClassicSpider) {
       emblemMat.color.set('#141820');
       emblemMat.emissive.set('#000000');
       emblemMat.emissiveIntensity = 0;
@@ -1556,6 +1763,40 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       rAnkleX = 0;
       lAnkleZ = 0;
       rAnkleZ = 0;
+    } else if (state.stoppingActive) {
+      // HEROIC TRAIN / VEHICLE STOPPING BRACE STANCE (Hold Left Click!)
+      // Deep planted split stance, leaning back against momentum, BOTH arms thrust straight forward!
+      const strain = state.stoppingIntensity;
+      const tremor = strain > 0.05 ? Math.sin(simTime * 52) * 0.025 * strain : 0;
+      bodyPitch = -0.14 - strain * 0.12 + tremor;
+      bodyRoll = tremor * 0.8;
+      hipsY = 0.79 - strain * 0.06;
+      torsoPitch = 0.16 + strain * 0.08;
+
+      // Both arms & gloved palms thrust straight forward to absorb oncoming Metro train / bus impact
+      lShoulderX = -1.52 + tremor * 1.4;
+      rShoulderX = -1.52 - tremor * 1.4;
+      lShoulderZ = -0.14;
+      rShoulderZ = 0.14;
+      lElbowX = -0.16 - strain * 0.12;
+      rElbowX = -0.16 - strain * 0.12;
+      lElbowZ = 0.08;
+      rElbowZ = -0.08;
+
+      // Wide, power-planted split leg stance gripping viaduct/asphalt
+      lHipX = -0.58 - strain * 0.12;
+      rHipX = 0.34 + strain * 0.10;
+      lHipZ = -0.16;
+      rHipZ = 0.16;
+      lKneeX = 0.96 + strain * 0.18;
+      rKneeX = 0.44 + strain * 0.12;
+      lAnkleX = -0.38;
+      rAnkleX = -0.52;
+      lAnkleZ = 0.16;
+      rAnkleZ = -0.16;
+      lAnkleY = -0.18;
+      rAnkleY = 0.24;
+      headPitch = 0.10;
     } else if (state.inWater) {
       const swim = Math.sin(simTime * 4.6);
       bodyPitch = 0.25 + swim * 0.08;
@@ -1887,49 +2128,68 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
         headPitch -= crouchEnv * 0.36;
       }
     } else {
-      // Expressive Jump Launch (upward knee tuck + drive arms) -> Apex -> Airborne Descent + A/D Banking
+      // Expressive Spider-Man Airborne Poses (matching Reference Images 2, 3 & 4):
+      // Web-Zip shooter thrust -> Iconic wide crouched mid-air leap -> Agile split aerial glide + A/D Banking
       const trickSpin = state.trickTimer > 0 ? Math.sin(state.trickTimer * Math.PI * 2.4) * 0.78 : 0;
+      const isWebZipping = state.zipCooldown > 0.36;
       const rising = state.vel.y > 3.5;
-      const riseFactor = THREE.MathUtils.clamp(state.vel.y / 22, -1, 1);
 
-      bodyPitch = (rising ? 0.14 : 0.26) + trickSpin;
-      bodyRoll = -state.steerBank * 0.44;
-      torsoYaw = -state.steerBank * 0.20 + (rising ? 0.14 : -0.08);
+      bodyPitch = (isWebZipping ? 0.42 : rising ? 0.24 : 0.28) + trickSpin;
+      bodyRoll = -state.steerBank * 0.46;
+      torsoYaw = -state.steerBank * 0.22 + (isWebZipping ? -0.28 : rising ? 0.14 : -0.08);
 
-      if (rising) {
-        // Dynamic upward launch & knee-tuck jump pose
-        lShoulderX = -1.35 - riseFactor * 0.35;
-        rShoulderX = -0.55;
-        lShoulderZ = -0.46;
-        rShoulderZ = 0.54;
-        lElbowX = -0.62;
-        rElbowX = -0.88;
-        lHipX = -1.08;
-        rHipX = -0.18;
-        lKneeX = 1.52;
-        rKneeX = 0.42;
+      if (isWebZipping) {
+        // Classic Spider-Man web-shooter thrust pose (Reference Image 2!)
+        rShoulderX = -1.68;
+        rShoulderZ = 0.16;
+        rElbowX = -0.14;
+        lShoulderX = 0.58;
+        lShoulderZ = -0.62;
+        lElbowX = -0.92;
+        lHipX = -1.16;
+        rHipX = -0.52;
+        lHipZ = -0.22;
+        rHipZ = 0.22;
+        lKneeX = 1.62;
+        rKneeX = 1.05;
+        headPitch = -0.24;
+      } else if (rising) {
+        // Iconic wide crouched Spider-Man mid-air leap (Reference Image 3!)
+        lShoulderX = -1.24;
+        rShoulderX = -1.24;
+        lShoulderZ = -1.08;
+        rShoulderZ = 1.08;
+        lElbowX = -0.46;
+        rElbowX = -0.46;
+        lHipX = -1.18;
+        rHipX = -1.12;
+        lHipZ = -0.36;
+        rHipZ = 0.36;
+        lKneeX = 1.66;
+        rKneeX = 1.58;
+        headPitch = -0.16;
       } else {
-        // Agile airborne glide / ready-to-swing pose
-        lShoulderX = -0.92;
-        rShoulderX = -0.64;
-        lShoulderZ = -0.54 - state.steerBank * 0.14;
-        rShoulderZ = 0.54 - state.steerBank * 0.14;
-        lElbowX = -0.72;
-        rElbowX = -0.72;
-        lHipX = -0.74;
-        rHipX = -0.32;
-        lKneeX = 1.24;
+        // Dynamic asymmetric aerial split glide / ready-to-swing pose (Reference Image 4!)
+        lShoulderX = -1.18;
+        rShoulderX = -0.62;
+        lShoulderZ = -0.82 - state.steerBank * 0.16;
+        rShoulderZ = 0.76 - state.steerBank * 0.16;
+        lElbowX = -0.58;
+        rElbowX = -0.78;
+        lHipX = -1.04;
+        rHipX = -0.26;
+        lHipZ = -0.24;
+        rHipZ = 0.14;
+        lKneeX = 1.54;
         rKneeX = 0.68;
+        headPitch = 0.12;
       }
       lElbowZ = 0;
       rElbowZ = 0;
-      lHipZ = -0.05;
-      rHipZ = 0.05;
-      lAnkleX = 0.18;
-      rAnkleX = 0.18;
+      lAnkleX = 0.24;
+      rAnkleX = 0.24;
       lAnkleZ = 0;
       rAnkleZ = 0;
-      headPitch = rising ? -0.18 : 0.12;
       headYaw = -state.steerBank * 0.25;
     }
 
@@ -1987,6 +2247,8 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       activeTextures.torsoEmissive.dispose();
       activeTextures.limbMap.dispose();
       activeTextures.limbEmissive.dispose();
+      activeTextures.headMap?.dispose();
+      activeTextures.webAccentMap?.dispose();
     },
   };
 }

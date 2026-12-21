@@ -9,19 +9,28 @@ import {
   getUnlockedStations,
   isInsideAgargaonLake,
   isInsideTejgaonRunway,
+  worldToLatLng,
 } from './courses';
 import type { SkyPreset } from './courses';
 import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
+  createDhakaBillboardTexture,
   createFacadeTextureSet,
+  createMetroDestinationLedTexture,
   createMetroStationSignTexture,
   createShopfrontTexture,
   createStreetTexture,
   createTerracottaBrickTexture,
   createZebraCrossingTexture,
 } from './textures';
-import type { BuildingBox, Checkpoint, MetroStation } from './types';
+import type {
+  BuildingBox,
+  Checkpoint,
+  LiveTrainMapPoint,
+  MetroStation,
+  TrainCollider,
+} from './types';
 
 export interface TrainPositionSample {
   x: number;
@@ -34,6 +43,13 @@ export interface CityVisuals {
   group: THREE.Group;
   updateMetroTrains: (dt: number, simTime: number) => void;
   getTrainWorldPositions: () => TrainPositionSample[];
+  getTrainColliders: () => TrainCollider[];
+  getLiveTrainMapPoints: () => LiveTrainMapPoint[];
+  applyTrainBraking: (
+    trainId: string,
+    decel: number,
+    dt: number,
+  ) => { stoppedNow: boolean; speed: number };
   setBoundaryIntensity: (alpha: number, simTime: number) => void;
   setUnlockedRadius: (radiusM: number, playerLevel: number) => void;
   applyLightingMood: (preset: SkyPreset) => void;
@@ -41,6 +57,7 @@ export interface CityVisuals {
 }
 
 interface AutonomousTrainState {
+  id: string;
   mesh: THREE.Group;
   trackOffset: number; // -2.6m West (Northbound), +2.6m East (Southbound)
   z: number;
@@ -48,6 +65,8 @@ interface AutonomousTrainState {
   speed: number;
   maxSpeed: number;
   dwellTimer: number;
+  heroHoldTimer: number;
+  heroBrakedThisFrame: boolean;
   lastStationId: string;
 }
 
@@ -634,106 +653,233 @@ export function buildCityScene(
     staticGroup.add(stGroup);
   }
 
-  // --- 9. Authentic Autonomous 6-Coach Dhaka Metro Rail Trains (MRT-6) ---
+  // --- 9. Authentic High-Speed Autonomous 6-Coach Dhaka Metro Rail Trains (MRT-6) ---
   const trainWinMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x162533,
       emissive: 0xffe3a8,
-      emissiveIntensity: 0.25,
-      roughness: 0.18,
-      metalness: 0.65,
+      emissiveIntensity: 0.22,
+      roughness: 0.16,
+      metalness: 0.58,
     }),
   );
-  const trainHeadlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff8d6 }));
+  const cabGlassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x9bd2e6,
+      emissive: 0x264653,
+      emissiveIntensity: 0.12,
+      roughness: 0.12,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.44,
+    }),
+  );
+  const trainWhiteBodyMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xf1f4f8, roughness: 0.26, metalness: 0.22 }),
+  );
+  const trainEmeraldMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x0a6c3d, roughness: 0.34, metalness: 0.16 }),
+  );
+  const trainCrimsonMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xcc1d28, roughness: 0.34, metalness: 0.14 }),
+  );
+  const trainBlackTrimMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.48, metalness: 0.32 }),
+  );
+  const driverShirtMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.72 }),
+  );
+  const driverSkinMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xd9a074, roughness: 0.78 }),
+  );
+  const trainHeadlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfffce6 }));
   const trainTaillightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xff2836 }));
-  const trainLedMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffb703 }));
+  const ledMotijheelTex = trackTex(
+    createMetroDestinationLedTexture('মতিঝিল · MRT-6', 'MOTIJHEEL · LINE 6', maxAnisotropy),
+  );
+  const ledUttaraTex = trackTex(
+    createMetroDestinationLedTexture('উত্তরা উত্তর · MRT-6', 'UTTARA NORTH · LINE 6', maxAnisotropy),
+  );
+  const ledMotijheelMat = trackMat(new THREE.MeshBasicMaterial({ map: ledMotijheelTex }));
+  const ledUttaraMat = trackMat(new THREE.MeshBasicMaterial({ map: ledUttaraTex }));
 
-  const buildAuthentic6CoachMetroTrain = (): THREE.Group => {
+  const TRAIN_NUM_CARS = 6;
+  const TRAIN_CAR_LEN = 17.2;
+  const TRAIN_HALF_LEN = (TRAIN_NUM_CARS * TRAIN_CAR_LEN) * 0.5;
+
+  const buildAuthentic6CoachMetroTrain = (initialDir: -1 | 1): THREE.Group => {
     const train = new THREE.Group();
-    const numCars = 6;
-    const carLen = 17.2;
-    const carBodyGeo = trackGeo(new THREE.BoxGeometry(2.96, 3.25, carLen - 0.55));
-    const greenTopStripeGeo = trackGeo(new THREE.BoxGeometry(3.04, 0.52, carLen - 0.5));
-    const redLowerSkirtGeo = trackGeo(new THREE.BoxGeometry(3.04, 0.42, carLen - 0.5));
-    const windowBandGeo = trackGeo(new THREE.BoxGeometry(3.02, 0.96, carLen - 1.3));
-    const redDoorAccentGeo = trackGeo(new THREE.BoxGeometry(3.06, 2.05, 1.32));
-    const roofAcGeo = trackGeo(new THREE.BoxGeometry(2.05, 0.36, 4.6));
+    const numCars = TRAIN_NUM_CARS;
+    const carLen = TRAIN_CAR_LEN;
+
+    const carBodyGeo = trackGeo(new THREE.BoxGeometry(2.98, 3.28, carLen - 0.5));
+    const couplerGeo = trackGeo(new THREE.BoxGeometry(2.55, 2.85, 0.58));
+    const greenTopStripeGeo = trackGeo(new THREE.BoxGeometry(3.04, 0.56, carLen - 0.45));
+    const redLowerSkirtGeo = trackGeo(new THREE.BoxGeometry(3.04, 0.46, carLen - 0.45));
+    const sideWindowGeo = trackGeo(new THREE.BoxGeometry(3.02, 0.92, 2.55));
+    const doorFrameRedGeo = trackGeo(new THREE.BoxGeometry(3.05, 2.08, 1.54));
+    const doorPanelWhiteGeo = trackGeo(new THREE.BoxGeometry(3.07, 1.94, 1.32));
+    const doorGlassGeo = trackGeo(new THREE.BoxGeometry(3.09, 0.88, 0.46));
+    const doorCenterSeamGeo = trackGeo(new THREE.BoxGeometry(3.10, 2.02, 0.06));
+    const roofAcGeo = trackGeo(new THREE.BoxGeometry(2.05, 0.34, 4.8));
     const bogieGeo = trackGeo(new THREE.BoxGeometry(2.45, 0.52, carLen - 1.2));
 
     for (let c = 0; c < numCars; c++) {
       const cz = (c - (numCars - 1) * 0.5) * carLen;
 
-      // Stainless-steel/white coach shell
-      const body = new THREE.Mesh(carBodyGeo, metroSteelMat);
-      body.position.set(0, 2.05, cz);
+      // Sleek white/stainless-steel coach shell
+      const body = new THREE.Mesh(carBodyGeo, trainWhiteBodyMat);
+      body.position.set(0, 2.06, cz);
       train.add(body);
+
+      // Articulated black gangway bellow between coaches
+      if (c < numCars - 1) {
+        const coupler = new THREE.Mesh(couplerGeo, trainBlackTrimMat);
+        coupler.position.set(0, 1.96, cz + carLen * 0.5);
+        train.add(coupler);
+      }
 
       // Undercarriage bogie skirt
       const bogie = new THREE.Mesh(bogieGeo, railSteelMat);
       bogie.position.set(0, 0.34, cz);
       train.add(bogie);
 
-      // Signature emerald-green top stripe along roofline
-      const greenTop = new THREE.Mesh(greenTopStripeGeo, metroGreenMat);
-      greenTop.position.set(0, 3.36, cz);
+      // Signature deep emerald-green top roof band
+      const greenTop = new THREE.Mesh(greenTopStripeGeo, trainEmeraldMat);
+      greenTop.position.set(0, 3.42, cz);
       train.add(greenTop);
 
-      // Signature crimson-red lower skirt
-      const redSkirt = new THREE.Mesh(redLowerSkirtGeo, metroRedMat);
+      // Bold crimson-red lower skirt stripe
+      const redSkirt = new THREE.Mesh(redLowerSkirtGeo, trainCrimsonMat);
       redSkirt.position.set(0, 0.72, cz);
       train.add(redSkirt);
 
-      // Continuous tinted cabin window band
-      const winBand = new THREE.Mesh(windowBandGeo, trainWinMat);
-      winBand.position.set(0, 2.38, cz);
-      train.add(winBand);
+      // Crisp tinted side cabin windows between doors
+      for (const wz of [-6.4, -2.35, 2.35, 6.4]) {
+        const win = new THREE.Mesh(sideWindowGeo, trainWinMat);
+        win.position.set(0, 2.36, cz + wz);
+        train.add(win);
+      }
 
-      // Vertical crimson-red sliding door accents (3 per side per coach)
-      for (const dz of [-4.6, 0, 4.6]) {
-        const door = new THREE.Mesh(redDoorAccentGeo, metroRedMat);
-        door.position.set(0, 1.92, cz + dz);
-        train.add(door);
+      // Signature vertical crimson-red double-door outlines (3 double doors per side per coach!)
+      for (const dz of [-4.5, 0, 4.5]) {
+        const doorOutline = new THREE.Mesh(doorFrameRedGeo, trainCrimsonMat);
+        doorOutline.position.set(0, 1.98, cz + dz);
+        train.add(doorOutline);
+
+        const doorInner = new THREE.Mesh(doorPanelWhiteGeo, trainWhiteBodyMat);
+        doorInner.position.set(0, 1.98, cz + dz);
+        train.add(doorInner);
+
+        const doorGlassL = new THREE.Mesh(doorGlassGeo, trainWinMat);
+        doorGlassL.position.set(0, 2.32, cz + dz - 0.31);
+        const doorGlassR = new THREE.Mesh(doorGlassGeo, trainWinMat);
+        doorGlassR.position.set(0, 2.32, cz + dz + 0.31);
+        const doorSeam = new THREE.Mesh(doorCenterSeamGeo, trainBlackTrimMat);
+        doorSeam.position.set(0, 1.98, cz + dz);
+        train.add(doorGlassL, doorGlassR, doorSeam);
       }
 
       // Rooftop HVAC units
-      const ac = new THREE.Mesh(roofAcGeo, metroWhiteMat);
-      ac.position.set(0, 3.84, cz);
+      const ac = new THREE.Mesh(roofAcGeo, metroSteelMat);
+      ac.position.set(0, 3.86, cz);
       train.add(ac);
     }
 
-    // Authentic green front cab masks + dark windshields + destination LED + red circular Bangladesh/DMTCL nose disc
-    const halfTrainLen = (numCars * carLen) * 0.5;
-    const cabMaskGeo = trackGeo(new THREE.BoxGeometry(2.92, 3.15, 0.65));
-    const windshieldGeo = trackGeo(new THREE.BoxGeometry(2.45, 1.15, 0.72));
-    const noseDiscGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 0.14, 16));
-    const destLedGeo = trackGeo(new THREE.BoxGeometry(1.45, 0.28, 0.76));
-    const lampGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.24, 0.16));
+    // Authentic Dhaka MRT-6 Front & Rear Cab Faces (matching Reference Image 6!)
+    const halfTrainLen = TRAIN_HALF_LEN;
+    const greenUpperFrameGeo = trackGeo(new THREE.BoxGeometry(3.04, 1.82, 0.38));
+    const cabInteriorGeo = trackGeo(new THREE.BoxGeometry(2.52, 1.15, 0.78));
+    const windshieldGlassGeo = trackGeo(new THREE.PlaneGeometry(2.42, 1.06));
+    const windshieldMullionGeo = trackGeo(new THREE.BoxGeometry(0.08, 1.08, 0.08));
+    const wiperGeo = trackGeo(new THREE.BoxGeometry(0.055, 0.78, 0.05));
+    const whiteLowerNoseGeo = trackGeo(new THREE.BoxGeometry(3.02, 1.06, 0.36));
+    const redFrontBumperGeo = trackGeo(new THREE.BoxGeometry(3.04, 0.44, 0.42));
+    const couplerBoxGeo = trackGeo(new THREE.BoxGeometry(0.76, 0.42, 0.46));
+    const greenRingEmblemGeo = trackGeo(new THREE.CylinderGeometry(0.36, 0.36, 0.08, 20));
+    const redInnerEmblemGeo = trackGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.11, 18));
+    const roundLampGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.16, 0.10, 14));
+    const ledBoardGeo = trackGeo(new THREE.PlaneGeometry(1.56, 0.36));
+    const driverHeadGeo = trackGeo(new THREE.SphereGeometry(0.16, 10, 8));
+    const driverCapGeo = trackGeo(new THREE.CylinderGeometry(0.17, 0.17, 0.08, 10));
+    const driverTorsoGeo = trackGeo(new THREE.BoxGeometry(0.40, 0.46, 0.24));
 
     for (const endSign of [1, -1]) {
       const endZ = endSign * halfTrainLen;
-      const mask = new THREE.Mesh(cabMaskGeo, metroGreenMat);
-      mask.position.set(0, 2.02, endZ);
-      train.add(mask);
 
-      const windshield = new THREE.Mesh(windshieldGeo, trainWinMat);
-      windshield.position.set(0, 2.48, endZ + endSign * 0.05);
-      train.add(windshield);
+      // Emerald-green upper cab frame surrounding windshield & LED display
+      const upperFrame = new THREE.Mesh(greenUpperFrameGeo, trainEmeraldMat);
+      upperFrame.position.set(0, 2.78, endZ - endSign * 0.08);
+      train.add(upperFrame);
 
-      const destLed = new THREE.Mesh(destLedGeo, trainLedMat);
-      destLed.position.set(0, 3.24, endZ + endSign * 0.05);
-      train.add(destLed);
+      // Recessed dark cab interior + visible Dhaka Metro driver silhouette
+      const cabInterior = new THREE.Mesh(cabInteriorGeo, trainBlackTrimMat);
+      cabInterior.position.set(0, 2.46, endZ - endSign * 0.25);
+      train.add(cabInterior);
 
-      // Iconic red circular Bangladesh/DMTCL nose emblem
-      const noseDisc = new THREE.Mesh(noseDiscGeo, metroRedMat);
-      noseDisc.rotation.x = Math.PI / 2;
-      noseDisc.position.set(0, 1.42, endZ + endSign * 0.35);
-      train.add(noseDisc);
+      if (endSign > 0) {
+        const dTorso = new THREE.Mesh(driverTorsoGeo, driverShirtMat);
+        dTorso.position.set(0.48, 2.22, endZ - 0.26);
+        const dHead = new THREE.Mesh(driverHeadGeo, driverSkinMat);
+        dHead.position.set(0.48, 2.58, endZ - 0.24);
+        const dCap = new THREE.Mesh(driverCapGeo, trainBlackTrimMat);
+        dCap.position.set(0.48, 2.71, endZ - 0.24);
+        train.add(dTorso, dHead, dCap);
+      }
 
-      // Dual headlights (front) / taillights (rear)
+      // Translucent front windshield glass + center divider + twin angled black wiper blades
+      const glass = new THREE.Mesh(windshieldGlassGeo, cabGlassMat);
+      glass.position.set(0, 2.48, endZ + endSign * 0.13);
+      if (endSign < 0) glass.rotation.y = Math.PI;
+      train.add(glass);
+
+      const mullion = new THREE.Mesh(windshieldMullionGeo, trainBlackTrimMat);
+      mullion.position.set(0, 2.48, endZ + endSign * 0.15);
+      train.add(mullion);
+
+      for (const wx of [-0.58, 0.58]) {
+        const wiper = new THREE.Mesh(wiperGeo, trainBlackTrimMat);
+        wiper.position.set(wx, 2.34, endZ + endSign * 0.17);
+        wiper.rotation.z = wx < 0 ? -0.34 : 0.34;
+        train.add(wiper);
+      }
+
+      // Illuminated bilingual LED destination board above windshield
+      const ledMat =
+        (endSign > 0 ? initialDir : -initialDir) > 0 ? ledMotijheelMat : ledUttaraMat;
+      const ledBoard = new THREE.Mesh(ledBoardGeo, ledMat);
+      ledBoard.position.set(0, 3.30, endZ + endSign * 0.13);
+      if (endSign < 0) ledBoard.rotation.y = Math.PI;
+      train.add(ledBoard);
+
+      // White lower front nose panel + crimson lower skirt + black coupler box
+      const lowerNose = new THREE.Mesh(whiteLowerNoseGeo, trainWhiteBodyMat);
+      lowerNose.position.set(0, 1.38, endZ - endSign * 0.08);
+      train.add(lowerNose);
+
+      const bumper = new THREE.Mesh(redFrontBumperGeo, trainCrimsonMat);
+      bumper.position.set(0, 0.72, endZ - endSign * 0.04);
+      train.add(bumper);
+
+      const couplerBox = new THREE.Mesh(couplerBoxGeo, trainBlackTrimMat);
+      couplerBox.position.set(0, 0.55, endZ + endSign * 0.18);
+      train.add(couplerBox);
+
+      // Iconic Bangladesh red-circle-in-green-circle nose emblem centered between round headlights
+      const greenRing = new THREE.Mesh(greenRingEmblemGeo, trainEmeraldMat);
+      greenRing.rotation.x = Math.PI / 2;
+      greenRing.position.set(0, 1.36, endZ + endSign * 0.12);
+      const redCore = new THREE.Mesh(redInnerEmblemGeo, trainCrimsonMat);
+      redCore.rotation.x = Math.PI / 2;
+      redCore.position.set(0, 1.36, endZ + endSign * 0.13);
+      train.add(greenRing, redCore);
+
+      // Round glowing white headlights (front) / crimson taillights (rear)
       const lampMat = endSign > 0 ? trainHeadlightMat : trainTaillightMat;
-      for (const lx of [-0.96, 0.96]) {
-        const lamp = new THREE.Mesh(lampGeo, lampMat);
-        lamp.position.set(lx, 1.05, endZ + endSign * 0.35);
+      for (const lx of [-0.94, 0.94]) {
+        const lamp = new THREE.Mesh(roundLampGeo, lampMat);
+        lamp.rotation.x = Math.PI / 2;
+        lamp.position.set(lx, 1.34, endZ + endSign * 0.12);
         train.add(lamp);
       }
     }
@@ -744,33 +890,42 @@ export function buildCityScene(
   let activeStations: MetroStation[] = getUnlockedStations(0);
   const trainStates: AutonomousTrainState[] = [
     {
-      mesh: buildAuthentic6CoachMetroTrain(),
-      trackOffset: -2.6, // West track (Northbound) — glides right past Shewrapara overlook!
-      z: 92,
+      id: 'mrt6-nb-1',
+      mesh: buildAuthentic6CoachMetroTrain(-1),
+      trackOffset: -2.6, // West track (Northbound toward Uttara North)
+      z: 145,
       dir: -1,
-      speed: 18,
-      maxSpeed: 31,
+      speed: 28,
+      maxSpeed: 40, // Realistic high-speed MRT-6 cruising (~85 km/h thrill!)
       dwellTimer: 0,
+      heroHoldTimer: 0,
+      heroBrakedThisFrame: false,
       lastStationId: '',
     },
     {
-      mesh: buildAuthentic6CoachMetroTrain(),
-      trackOffset: 2.6, // East track (Southbound) — emerging from Shewrapara station toward Agargaon!
-      z: -115,
+      id: 'mrt6-sb-1',
+      mesh: buildAuthentic6CoachMetroTrain(1),
+      trackOffset: 2.6, // East track (Southbound toward Motijheel)
+      z: -190,
       dir: 1,
-      speed: 22,
-      maxSpeed: 30,
+      speed: 32,
+      maxSpeed: 41,
       dwellTimer: 0,
+      heroHoldTimer: 0,
+      heroBrakedThisFrame: false,
       lastStationId: '',
     },
     {
-      mesh: buildAuthentic6CoachMetroTrain(),
-      trackOffset: -2.6, // Second Northbound train near Agargaon
-      z: 1580,
+      id: 'mrt6-nb-2',
+      mesh: buildAuthentic6CoachMetroTrain(-1),
+      trackOffset: -2.6, // Second Northbound express near Agargaon
+      z: 1520,
       dir: -1,
-      speed: 26,
-      maxSpeed: 31,
+      speed: 35,
+      maxSpeed: 40,
       dwellTimer: 0,
+      heroHoldTimer: 0,
+      heroBrakedThisFrame: false,
       lastStationId: '',
     },
   ];
@@ -778,8 +933,50 @@ export function buildCityScene(
     group.add(t.mesh);
   }
 
-  // Pre-allocated samples array for zero-GC train proximity XP checks
+  // Pre-allocated samples & colliders arrays for zero-GC 60 FPS checks
   const trainSamples: TrainPositionSample[] = trainStates.map(() => ({ x: 0, y: 14.35, z: 0, speed: 0 }));
+  const trainColliders: TrainCollider[] = trainStates.map((t) => ({
+    id: t.id,
+    x: 0,
+    y: 14.32,
+    z: t.z,
+    halfW: 1.65,
+    height: 4.15,
+    halfL: TRAIN_HALF_LEN + 0.35,
+    vx: 0,
+    vz: 0,
+    speed: t.speed,
+    dir: t.dir,
+  }));
+  const liveTrainMapPoints: LiveTrainMapPoint[] = trainStates.map((t) => ({
+    id: t.id,
+    lat: 23.7909,
+    lng: 90.3755,
+    dir: t.dir,
+    speedKmh: 0,
+    label: t.dir > 0 ? 'মেট্রো (মতিঝিলমুখী)' : 'মেট্রো (উত্তরামুখী)',
+  }));
+
+  const applyTrainBraking = (
+    trainId: string,
+    decel: number,
+    dt: number,
+  ): { stoppedNow: boolean; speed: number } => {
+    for (let i = 0; i < trainStates.length; i++) {
+      const tr = trainStates[i];
+      if (tr.id !== trainId) continue;
+      const prevSpeed = tr.speed;
+      tr.heroBrakedThisFrame = true;
+      tr.speed = Math.max(0, tr.speed - decel * dt);
+      if (tr.speed <= 0.25) {
+        tr.speed = 0;
+        tr.heroHoldTimer = Math.max(tr.heroHoldTimer, 3.8);
+        return { stoppedNow: prevSpeed > 0.25, speed: 0 };
+      }
+      return { stoppedNow: false, speed: tr.speed };
+    }
+    return { stoppedNow: false, speed: 0 };
+  };
 
   const updateMetroTrains = (dt: number, simTime: number): void => {
     const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
@@ -789,7 +986,13 @@ export function buildCityScene(
     for (let i = 0; i < trainStates.length; i++) {
       const tr = trainStates[i];
 
-      if (tr.dwellTimer > 0) {
+      if (tr.heroHoldTimer > 0) {
+        tr.heroHoldTimer = Math.max(0, tr.heroHoldTimer - safeDt);
+        tr.speed = 0;
+      } else if (tr.heroBrakedThisFrame) {
+        // Superhero braking controls speed this frame; advance gently at reduced speed
+        tr.z += tr.dir * tr.speed * safeDt;
+      } else if (tr.dwellTimer > 0) {
         tr.dwellTimer = Math.max(0, tr.dwellTimer - safeDt);
         tr.speed = 0;
       } else {
@@ -806,14 +1009,14 @@ export function buildCityScene(
           }
         }
 
-        if (nextStation && distToNextStation < 190) {
-          // Smooth braking curve into the arched station platform
-          const brakeTarget = Math.max(2.2, (distToNextStation / 190) * tr.maxSpeed);
-          tr.speed += (brakeTarget - tr.speed) * Math.min(1, safeDt * 3.8);
+        if (nextStation && distToNextStation < 145) {
+          // Smooth realistic Metro braking curve into the arched station platform
+          const brakeTarget = Math.max(3.0, (distToNextStation / 145) * tr.maxSpeed);
+          tr.speed += (brakeTarget - tr.speed) * Math.min(1, safeDt * 4.6);
           if (distToNextStation <= 4.5) {
             tr.z = nextStation.z;
             tr.speed = 0;
-            tr.dwellTimer = 4.8; // Authentic ~5s Metro station dwell!
+            tr.dwellTimer = 4.4; // Brief ~4.4s Metro station stop
             tr.lastStationId = nextStation.id;
             // Reverse cleanly at terminal unlocked stations
             if (tr.dir < 0 && nextStation.z <= minStZ + 10) {
@@ -825,12 +1028,14 @@ export function buildCityScene(
             }
           }
         } else {
-          // Smooth acceleration up to cruising speed
-          tr.speed = Math.min(tr.maxSpeed, tr.speed + 11.5 * safeDt);
+          // Brisk, realistic electric-traction acceleration up to ~80-90 km/h cruising speed
+          tr.speed = Math.min(tr.maxSpeed, tr.speed + 16.5 * safeDt);
         }
 
         tr.z += tr.dir * tr.speed * safeDt;
       }
+
+      tr.heroBrakedThisFrame = false;
 
       // Clamp cleanly within active corridor
       if (tr.z < minStZ - 20) {
@@ -849,10 +1054,32 @@ export function buildCityScene(
       tr.mesh.position.set(tx, 14.32, tr.z);
       tr.mesh.rotation.y = tr.dir > 0 ? yaw : yaw + Math.PI;
 
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+      const vx = sinY * tr.dir * tr.speed;
+      const vz = cosY * tr.dir * tr.speed;
+
       trainSamples[i].x = tx;
       trainSamples[i].y = 16.5;
       trainSamples[i].z = tr.z;
       trainSamples[i].speed = tr.speed;
+
+      const col = trainColliders[i];
+      col.x = tx;
+      col.y = 14.32;
+      col.z = tr.z;
+      col.vx = vx;
+      col.vz = vz;
+      col.speed = tr.speed;
+      col.dir = tr.dir;
+
+      const gps = worldToLatLng(tx, tr.z);
+      const mp = liveTrainMapPoints[i];
+      mp.lat = gps.lat;
+      mp.lng = gps.lng;
+      mp.dir = tr.dir;
+      mp.speedKmh = Math.round(tr.speed * 2.15); // Scaled to realistic 75-90 km/h Dhaka Metro readout
+      mp.label = tr.dir > 0 ? 'মেট্রো (মতিঝিল)' : 'মেট্রো (উত্তরা)';
     }
 
     // Gentle cloud drift
@@ -1271,6 +1498,67 @@ export function buildCityScene(
   bulbMesh.instanceMatrix.needsUpdate = true;
   staticGroup.add(poleMesh, bulbMesh);
 
+  // Colorful Dhaka Sidewalk Street Stalls & Umbrellas (InstancedMesh, matching Reference Images 6 & 7!)
+  const stallCount = 80;
+  const umbrellaGeo = trackGeo(new THREE.ConeGeometry(1.75, 0.85, 8));
+  const stallCartGeo = trackGeo(new THREE.BoxGeometry(1.4, 1.05, 2.0));
+  const umbrellaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
+  const stallCartMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c4b3c, roughness: 0.88 }));
+  const umbrellaMesh = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, stallCount);
+  const stallCartMesh = new THREE.InstancedMesh(stallCartGeo, stallCartMat, stallCount);
+  const umbrellaColors = [0x9333ea, 0x2563eb, 0x16a34a, 0xdc2626, 0xea580c, 0x0ea5e9];
+
+  let uIdx = 0;
+  for (let z = -1900; z <= 2200 && uIdx < stallCount; z += 92) {
+    const nearStation = detailedStations.some((st) => Math.abs(z - st.z) < 62);
+    if (nearStation) continue;
+    const cx = getCorridorCenterX(z);
+    const side = uIdx % 2 === 0 ? -1 : 1;
+    const sx = cx + side * 20.6;
+    const sz = z + (rand() - 0.5) * 14;
+    dummy.position.set(sx, 0.72, sz);
+    dummy.rotation.set(0, rand() * 0.4, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    stallCartMesh.setMatrixAt(uIdx, dummy.matrix);
+
+    dummy.position.set(sx, 2.65, sz);
+    dummy.rotation.set(0, rand() * Math.PI, 0);
+    dummy.updateMatrix();
+    umbrellaMesh.setMatrixAt(uIdx, dummy.matrix);
+    colorTmp.setHex(umbrellaColors[uIdx % umbrellaColors.length]);
+    umbrellaMesh.setColorAt(uIdx, colorTmp);
+    uIdx++;
+  }
+  umbrellaMesh.count = uIdx;
+  stallCartMesh.count = uIdx;
+  umbrellaMesh.instanceMatrix.needsUpdate = true;
+  if (umbrellaMesh.instanceColor) umbrellaMesh.instanceColor.needsUpdate = true;
+  stallCartMesh.instanceMatrix.needsUpdate = true;
+  staticGroup.add(umbrellaMesh, stallCartMesh);
+
+  // Crisp Bengali/English Dhaka Billboards along Begum Rokeya Sarani (ANWAR CEMENT, Domino's Pizza, bKash, Bashundhara)
+  const billboardGeo = trackGeo(new THREE.PlaneGeometry(18, 6.8));
+  const billboardMats: THREE.MeshBasicMaterial[] = [];
+  for (let bi = 0; bi < 4; bi++) {
+    const bTex = trackTex(createDhakaBillboardTexture(bi, maxAnisotropy));
+    billboardMats.push(trackMat(new THREE.MeshBasicMaterial({ map: bTex, side: THREE.DoubleSide })));
+  }
+  const avenueBuildings = regularBuildings.filter((b) => b.hasShopfront && b.id !== 'shewrapara-spawn-plaza');
+  for (let i = 0; i < avenueBuildings.length && i < 28; i += 2) {
+    const b = avenueBuildings[i];
+    const corridorX = getCorridorCenterX(b.z);
+    const faceEast = b.x < corridorX;
+    const bb = new THREE.Mesh(billboardGeo, billboardMats[(i / 2) % billboardMats.length]);
+    bb.position.set(
+      b.x + (faceEast ? b.width * 0.5 + 0.35 : -b.width * 0.5 - 0.35),
+      Math.min(b.height - 6, 22 + (i % 3) * 8),
+      b.z,
+    );
+    bb.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
+    staticGroup.add(bb);
+  }
+
   // --- 12. Atmospheric Distant Horizon Silhouettes STRICTLY OUTSIDE Active Playable Boundary ---
   // Scaled dynamically with unlockedRadiusM so fog-tinted horizon silhouettes NEVER enter the playable circle!
   const shadowGroup = new THREE.Group();
@@ -1391,6 +1679,9 @@ export function buildCityScene(
     group,
     updateMetroTrains,
     getTrainWorldPositions: () => trainSamples,
+    getTrainColliders: () => trainColliders,
+    getLiveTrainMapPoints: () => liveTrainMapPoints,
+    applyTrainBraking,
     setBoundaryIntensity,
     setUnlockedRadius,
     applyLightingMood,

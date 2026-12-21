@@ -12,7 +12,9 @@ interface MobileTouchControlsProps {
       | 'sprintStart'
       | 'sprintEnd'
       | 'diveStart'
-      | 'diveEnd',
+      | 'diveEnd'
+      | 'stopStart'
+      | 'stopEnd',
   ) => void;
   onPause: () => void;
   swinging: boolean;
@@ -121,9 +123,21 @@ export function MobileTouchControls({
         />
       </div>
 
-      {/* Right-side Action Buttons: SWING, JUMP, SPRINT, DIVE, PAUSE */}
+      {/* Right-side Action Buttons: STOP, SPRINT, DIVE, PAUSE, JUMP, SWING */}
       <div className="pointer-events-auto absolute bottom-6 right-4 flex flex-col items-end gap-2.5">
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onTouchAction('stopStart');
+            }}
+            onPointerUp={() => onTouchAction('stopEnd')}
+            onPointerLeave={() => onTouchAction('stopEnd')}
+            className="w-13 h-13 rounded-full bg-[#b91c1c]/92 border border-amber-300/80 text-white text-[10px] font-black tracking-wider active:scale-95"
+          >
+            STOP
+          </button>
           <button
             type="button"
             onPointerDown={(e) => {

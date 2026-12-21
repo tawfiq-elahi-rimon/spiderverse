@@ -3,12 +3,16 @@ import { getCorridorCenterX, getCorridorTangentYaw } from './courses';
 import type { GraphicsQuality, VehicleCollider } from './types';
 
 interface MovingVehicle {
+  id: string;
   kind: 'bus' | 'cng' | 'car' | 'rickshaw' | 'bike';
   slotIndex: number;
   z: number;
   laneOffset: number; // Left-hand traffic in Bangladesh: West (-X) = Northbound (-Z), East (+X) = Southbound (+Z)
   direction: -1 | 1;
   speed: number;
+  baseSpeed: number;
+  heroHoldTimer: number;
+  heroBrakedThisFrame: boolean;
   length: number;
   width: number;
   height: number;
@@ -18,6 +22,11 @@ export interface DhakaTrafficSystem {
   group: THREE.Group;
   update: (playerZ: number, dt: number) => void;
   getActiveVehicleColliders: () => VehicleCollider[];
+  applyVehicleBraking: (
+    vehicleId: string,
+    decel: number,
+    dt: number,
+  ) => { stoppedNow: boolean; speed: number };
   setQuality: (quality: GraphicsQuality) => void;
   setLightingMood: (isNightOrSunset: boolean) => void;
   dispose: () => void;
@@ -180,10 +189,22 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   const laneOffsetsEast = [5.8, 9.8, 13.6]; // Southbound (+Z)
   const initSpan = 960;
 
+  const pushVehicle = (
+    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame'>,
+  ) => {
+    vehicles.push({
+      ...v,
+      id: `${v.kind}-${v.slotIndex}`,
+      baseSpeed: v.speed,
+      heroHoldTimer: 0,
+      heroBrakedThisFrame: false,
+    });
+  };
+
   for (let i = 0; i < MAX_BUSES; i++) {
     const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
     const laneIdx = i % 2 === 0 ? 1 : 2;
-    vehicles.push({
+    pushVehicle({
       kind: 'bus',
       slotIndex: i,
       z: (i / MAX_BUSES - 0.5) * initSpan,
@@ -199,7 +220,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   for (let i = 0; i < MAX_CNGS; i++) {
     const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
     const laneIdx = i % 3;
-    vehicles.push({
+    pushVehicle({
       kind: 'cng',
       slotIndex: i,
       z: (i / MAX_CNGS - 0.5) * initSpan + 14,
@@ -215,7 +236,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   for (let i = 0; i < MAX_CARS; i++) {
     const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
     const laneIdx = i % 2;
-    vehicles.push({
+    pushVehicle({
       kind: 'car',
       slotIndex: i,
       z: (i / MAX_CARS - 0.5) * initSpan - 9,
@@ -230,7 +251,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   for (let i = 0; i < MAX_RICKSHAWS; i++) {
     const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
-    vehicles.push({
+    pushVehicle({
       kind: 'rickshaw',
       slotIndex: i,
       z: (i / MAX_RICKSHAWS - 0.5) * initSpan + 22,
@@ -246,7 +267,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   for (let i = 0; i < MAX_BIKES; i++) {
     const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
     const laneIdx = i % 2;
-    vehicles.push({
+    pushVehicle({
       kind: 'bike',
       slotIndex: i,
       z: (i / MAX_BIKES - 0.5) * initSpan - 18,
@@ -282,6 +303,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   // Pre-allocated collider pool (zero per-frame GC allocations)
   const colliderPool: VehicleCollider[] = vehicles.map((v) => ({
+    id: v.id,
     kind: v.kind,
     x: 0,
     y: v.height * 0.5,
@@ -294,6 +316,27 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     speed: v.speed,
   }));
   const activeColliders: VehicleCollider[] = [];
+
+  const applyVehicleBraking = (
+    vehicleId: string,
+    decel: number,
+    dt: number,
+  ): { stoppedNow: boolean; speed: number } => {
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (v.id !== vehicleId) continue;
+      const prevSpeed = v.speed;
+      v.heroBrakedThisFrame = true;
+      v.speed = Math.max(0, v.speed - decel * dt);
+      if (v.speed <= 0.2) {
+        v.speed = 0;
+        v.heroHoldTimer = Math.max(v.heroHoldTimer, 3.5);
+        return { stoppedNow: prevSpeed > 0.2, speed: 0 };
+      }
+      return { stoppedNow: false, speed: v.speed };
+    }
+    return { stoppedNow: false, speed: 0 };
+  };
 
   const setQuality = (quality: GraphicsQuality): void => {
     activeRatio = quality === 'high' ? 1.0 : quality === 'medium' ? 0.65 : 0.35;
@@ -352,6 +395,14 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
         continue;
       }
 
+      if (v.heroHoldTimer > 0) {
+        v.heroHoldTimer = Math.max(0, v.heroHoldTimer - dt);
+        v.speed = 0;
+      } else if (!v.heroBrakedThisFrame && v.speed < v.baseSpeed) {
+        v.speed = Math.min(v.baseSpeed, v.speed + 7.5 * dt);
+      }
+      v.heroBrakedThisFrame = false;
+
       v.z += v.direction * v.speed * dt;
       if (v.z < clampedZ - halfWindow) v.z += halfWindow * 2;
       if (v.z > clampedZ + halfWindow) v.z -= halfWindow * 2;
@@ -363,7 +414,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
 
-      // Populate zero-GC moving vehicle collider for realistic collision & knockback
+      // Populate zero-GC moving vehicle collider for realistic collision, knockback & hero stopping
       const col = colliderPool[i];
       col.x = x;
       col.y = v.height * 0.5;
@@ -459,6 +510,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     group,
     update,
     getActiveVehicleColliders: () => activeColliders,
+    applyVehicleBraking,
     setQuality,
     setLightingMood,
     dispose: () => {

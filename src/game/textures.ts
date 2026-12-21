@@ -923,3 +923,108 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   tex.needsUpdate = true;
   return tex;
 }
+
+/**
+ * Generates crisp amber-on-black Dhaka Metro Rail (MRT-6) front LED destination display texture.
+ */
+export function createMetroDestinationLedTexture(
+  bnLabel: string,
+  enLabel: string,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#090d12';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.strokeStyle = '#1f2937';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 252, 60);
+
+  ctx.fillStyle = '#ffcc33';
+  ctx.font = '800 22px "Noto Sans Bengali", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(bnLabel, 128, 30);
+
+  ctx.fillStyle = '#86efac';
+  ctx.font = '700 15px system-ui, sans-serif';
+  ctx.fillText(enLabel, 128, 52);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+const DHAKA_BILLBOARDS = [
+  {
+    bg: '#e06434',
+    border: '#facc15',
+    title: 'ANWAR CEMENT',
+    subtitle: 'আনোয়ার সিমেন্ট · মজবুত বাংলাদেশ',
+    titleColor: '#ffffff',
+    subColor: '#fef08a',
+  },
+  {
+    bg: '#16489a',
+    border: '#e11d36',
+    title: "Domino's Pizza",
+    subtitle: 'ডমিনোজ পিৎজা · শেওড়াপাড়া',
+    titleColor: '#ffffff',
+    subColor: '#fde047',
+  },
+  {
+    bg: '#d91c5c',
+    border: '#ffffff',
+    title: 'bKash · বিকাশ',
+    subtitle: 'সহজ ও নিরাপদ ডিজিটাল পেমেন্ট',
+    titleColor: '#ffffff',
+    subColor: '#ffe4ec',
+  },
+  {
+    bg: '#ea580c',
+    border: '#fde047',
+    title: 'বসুন্ধরা · BASHUNDHARA',
+    subtitle: 'দেশ ও মানুষের কল্যাণে · ঢাকা',
+    titleColor: '#ffffff',
+    subColor: '#fef3c7',
+  },
+];
+
+/**
+ * Generates crisp Bengali/English Dhaka roadside & rooftop billboards along Begum Rokeya Sarani.
+ */
+export function createDhakaBillboardTexture(
+  index: number,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const b = DHAKA_BILLBOARDS[index % DHAKA_BILLBOARDS.length];
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = b.bg;
+  ctx.fillRect(0, 0, 512, 192);
+
+  ctx.strokeStyle = b.border;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, 496, 176);
+
+  ctx.fillStyle = b.titleColor;
+  ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(b.title, 256, 86);
+
+  ctx.fillStyle = b.subColor;
+  ctx.font = '700 28px "Noto Sans Bengali", system-ui, sans-serif';
+  ctx.fillText(b.subtitle, 256, 142);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+

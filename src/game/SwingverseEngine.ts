@@ -140,6 +140,7 @@ export class SwingverseEngine {
   private hitstopTimer = 0;
   private actionBanner: string | null = null;
   private actionBannerTimer = 0;
+  private stoppingPrompt: string | null = null;
   private xpGainText: string | null = null;
   private xpGainTimer = 0;
   private coinGainText: string | null = null;
@@ -154,6 +155,7 @@ export class SwingverseEngine {
   private titleHeroSpin = 0;
   private titleHeroSpinTarget = 0;
   private isDraggingCamera = false;
+  private leftMouseHeld = false;
   private pointerLocked = false;
   private ignoreNextPointerUnlock = false;
   private lastPointerX = 0;
@@ -168,6 +170,7 @@ export class SwingverseEngine {
   private touchSwingHeld = false;
   private touchSprintHeld = false;
   private touchDiveHeld = false;
+  private touchStopHeld = false;
 
   // Loop & lifecycle
   private frameId = 0;
@@ -587,6 +590,8 @@ export class SwingverseEngine {
       | 'sprintEnd'
       | 'diveStart'
       | 'diveEnd'
+      | 'stopStart'
+      | 'stopEnd'
       | 'snap',
   ): void {
     this.audio.unlock();
@@ -606,6 +611,10 @@ export class SwingverseEngine {
       this.touchDiveHeld = true;
     } else if (action === 'diveEnd') {
       this.touchDiveHeld = false;
+    } else if (action === 'stopStart') {
+      this.touchStopHeld = true;
+    } else if (action === 'stopEnd') {
+      this.touchStopHeld = false;
     } else if (action === 'snap') {
       this.justPressed.add('KeyF');
     }
@@ -681,6 +690,8 @@ export class SwingverseEngine {
     this.touchSwingHeld = false;
     this.touchSprintHeld = false;
     this.touchDiveHeld = false;
+    this.touchStopHeld = false;
+    this.leftMouseHeld = false;
     this.isDraggingCamera = false;
   }
 
@@ -723,6 +734,7 @@ export class SwingverseEngine {
     if (e.target !== this.renderer.domElement) return;
     this.audio.unlock();
     if (e.pointerType === 'mouse' && e.button === 0) {
+      this.leftMouseHeld = true;
       // Re-engage Pointer Lock on desktop canvas click if unlocked, AND enable drag fallback
       if (document.pointerLockElement !== this.renderer.domElement) {
         this.requestPointerLock();
@@ -750,8 +762,11 @@ export class SwingverseEngine {
     this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0032, -0.58, 0.92);
   };
 
-  private onPointerUp = (): void => {
+  private onPointerUp = (e: PointerEvent): void => {
     this.isDraggingCamera = false;
+    if (e.button === 0) {
+      this.leftMouseHeld = false;
+    }
   };
 
   private onBlur = (): void => {
@@ -805,6 +820,7 @@ export class SwingverseEngine {
       jumpHeld: this.keysHeld.has('Space'),
       jumpJustPressed: this.justPressed.has('Space'),
       diveHeld: this.keysHeld.has('KeyQ') || this.touchDiveHeld,
+      stopHeld: this.leftMouseHeld || this.touchStopHeld,
       snapCameraJustPressed: this.justPressed.has('KeyF'),
     };
 
@@ -1101,6 +1117,9 @@ export class SwingverseEngine {
       diving: this.player.diving,
       inWater: this.player.inWater,
       knockbackActive: this.player.knockbackTimer > 0,
+      stoppingActive: this.player.stoppingActive,
+      stoppingTargetKind: this.player.stoppingTargetKind,
+      stoppingPrompt: this.stoppingPrompt,
       wallClimbing: this.player.wallClimbing,
       wallRunMode: this.player.wallRunMode,
       grounded: this.player.grounded,
@@ -1127,6 +1146,7 @@ export class SwingverseEngine {
       nearBoundary: this.player.nearBoundary,
       boundaryNotice: getBoundaryLockNotice(this.playerProgress.level),
       neighborhoodLabel: getDhakaNeighborhoodName(this.player.pos.x, this.player.pos.z),
+      liveTrains: this.cityVisuals.getLiveTrainMapPoints(),
       courseId: this.course.id,
       courseName: this.course.name,
       momentumNorm: Math.min(1, speedKmh / 190),
@@ -1245,7 +1265,51 @@ export class SwingverseEngine {
           dt,
           this.unlockedRadiusM,
           this.traffic.getActiveVehicleColliders(),
+          this.cityVisuals.getTrainColliders(),
         );
+
+        // Apply Superhero Train / Vehicle Stopping Power deceleration & sparks!
+        if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
+          const res = this.cityVisuals.applyTrainBraking(
+            events.brakingTargetId,
+            events.brakingDecel,
+            dt,
+          );
+          this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
+          if (Math.random() < 0.72) {
+            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 7);
+          }
+          if (res.stoppedNow) {
+            this.audio.playCheckpoint(2);
+            this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 24, 16);
+            this.awardRewards(60, 50, 'METRO STOPPED! +50 COINS');
+            this.stoppingPrompt = 'METRO STOPPED! +50 COINS';
+          }
+        } else if (events.brakingTargetKind === 'vehicle' && events.brakingTargetId) {
+          const res = this.traffic.applyVehicleBraking(
+            events.brakingTargetId,
+            events.brakingDecel,
+            dt,
+          );
+          this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING VEHICLE!';
+          if (Math.random() < 0.55) {
+            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 5);
+          }
+          if (res.stoppedNow) {
+            this.audio.playCheckpoint(1);
+            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.9, this.player.pos.z, 16, 12);
+            this.awardRewards(20, 15, 'VEHICLE STOPPED! +15 COINS');
+            this.stoppingPrompt = 'VEHICLE STOPPED! +15 COINS';
+          }
+        } else if (events.canBraceTargetKind === 'train') {
+          this.stoppingPrompt = 'HOLD LEFT CLICK — STOP ONCOMING METRO!';
+        } else if (events.canBraceTargetKind === 'vehicle') {
+          this.stoppingPrompt = 'HOLD LEFT CLICK — STOP VEHICLE!';
+        } else if (this.player.stoppingActive) {
+          this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING!';
+        } else {
+          this.stoppingPrompt = null;
+        }
 
         if (events.swingStarted && this.player.anchor) {
           this.audio.playWebFire();
@@ -1283,6 +1347,12 @@ export class SwingverseEngine {
             this.actionBanner = 'AGARGAON LAKE · PRESS SPACE OR E TO LAUNCH OUT';
             this.actionBannerTimer = 2.4;
           }
+        }
+        if (events.trainHit) {
+          this.audio.playLanding(22 + events.trainHitStrength * 26);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 22, 18);
+          this.actionBanner = 'METRO RAIL IMPACT! HOLD LEFT CLICK TO STOP TRAINS';
+          this.actionBannerTimer = 2.0;
         }
         if (events.vehicleHit) {
           this.audio.playLanding(16 + events.vehicleHitStrength * 22);

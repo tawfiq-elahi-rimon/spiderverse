@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CompleteModal } from './components/CompleteModal';
+import { FullScreenDhakaMapModal } from './components/FullScreenDhakaMapModal';
 import { GameHud } from './components/GameHud';
 import { MapUnlockModal } from './components/MapUnlockModal';
 import { MobileTouchControls } from './components/MobileTouchControls';
@@ -34,6 +35,9 @@ function createInitialHud(): HudSnapshot {
     diving: false,
     inWater: false,
     knockbackActive: false,
+    stoppingActive: false,
+    stoppingTargetKind: 'none',
+    stoppingPrompt: null,
     wallClimbing: false,
     wallRunMode: 'none',
     grounded: true,
@@ -60,6 +64,7 @@ function createInitialHud(): HudSnapshot {
     nearBoundary: false,
     boundaryNotice: getBoundaryLockNotice(prog.level),
     neighborhoodLabel: 'SHEWRAPARA · BEGUM ROKEYA SARANI',
+    liveTrains: [],
     courseId: 'freeroam',
     courseName: BUILTIN_COURSES.freeroam.name,
     momentumNorm: 0,
@@ -92,6 +97,7 @@ export default function App() {
   const [customCheckpointCount, setCustomCheckpointCount] = useState(0);
   const [showStartupControls, setShowStartupControls] = useState(false);
   const [showZonesModal, setShowZonesModal] = useState(false);
+  const [showFullMap, setShowFullMap] = useState(false);
   const [showSuitShop, setShowSuitShop] = useState(false);
   const [showTitleSettings, setShowTitleSettings] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
@@ -189,6 +195,21 @@ export default function App() {
     setShowZonesModal(true);
   }, []);
 
+  const handleOpenFullMap = useCallback(() => {
+    engineRef.current?.exitPointerLock();
+    if (phase === 'playing') {
+      setPhase('paused');
+    }
+    setShowZonesModal(false);
+    setShowSuitShop(false);
+    setShowTitleSettings(false);
+    setShowFullMap(true);
+  }, [phase]);
+
+  const handleCloseFullMap = useCallback(() => {
+    setShowFullMap(false);
+  }, []);
+
   const handleSelectCourse = useCallback(
     (id: CourseId) => {
       setCourseId(id);
@@ -196,6 +217,7 @@ export default function App() {
       if (phase === 'paused' || phase === 'gameover') {
         setRunSummary(null);
         setShowZonesModal(false);
+        setShowFullMap(false);
         setShowSuitShop(false);
         setPhase('playing');
         engineRef.current?.requestPointerLock();
@@ -208,6 +230,7 @@ export default function App() {
   const handleRestart = useCallback(() => {
     setRunSummary(null);
     setShowZonesModal(false);
+    setShowFullMap(false);
     setShowSuitShop(false);
     engineRef.current?.restartRun();
     setPhase('playing');
@@ -278,12 +301,27 @@ export default function App() {
     launchCourse('custom');
   }, [customCheckpointCount, launchCourse]);
 
-  // Global hotkeys: ESC / P pause & resume, R restart, T cycle sky mood, M mute
+  // Global hotkeys: ESC / P pause & resume, R restart, T cycle sky mood, M toggle Full-Screen Live Dhaka Map
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
 
+      if (e.code === 'KeyM' && (phase === 'playing' || phase === 'paused')) {
+        e.preventDefault();
+        if (showFullMap) {
+          setShowFullMap(false);
+        } else {
+          handleOpenFullMap();
+        }
+        return;
+      }
+
       if (e.code === 'Escape' || e.code === 'KeyP') {
+        if (showFullMap) {
+          e.preventDefault();
+          setShowFullMap(false);
+          return;
+        }
         if (showSuitShop) {
           e.preventDefault();
           engineRef.current?.previewSkin(hud.equippedSkinId);
@@ -317,9 +355,6 @@ export default function App() {
         } else if (e.code === 'KeyT') {
           e.preventDefault();
           handleCycleSky();
-        } else if (e.code === 'KeyM') {
-          e.preventDefault();
-          handleToggleMute();
         }
       }
     };
@@ -328,15 +363,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     phase,
+    showFullMap,
     showSuitShop,
     showZonesModal,
     showTitleSettings,
     hud.equippedSkinId,
+    handleOpenFullMap,
     handlePause,
     handleResume,
     handleRestart,
     handleCycleSky,
-    handleToggleMute,
   ]);
 
   return (
@@ -398,6 +434,7 @@ export default function App() {
             quotaExceeded={quotaExceeded}
             onPause={handlePause}
             onOpenZones={handleOpenZonesFromGameplay}
+            onOpenFullMap={handleOpenFullMap}
             onRestart={handleRestart}
             onCycleSky={handleCycleSky}
             onToggleMute={handleToggleMute}
@@ -418,6 +455,7 @@ export default function App() {
       {/* Pause Modal (during gameplay) or Settings & Controls Modal (from Main Menu) */}
       {(phase === 'paused' || (phase === 'title' && showTitleSettings)) &&
         !showZonesModal &&
+        !showFullMap &&
         !showSuitShop && (
           <PauseModal
             mode={phase === 'title' ? 'settings' : 'pause'}
@@ -436,6 +474,7 @@ export default function App() {
             onRestart={handleRestart}
             onOpenSuitShop={() => setShowSuitShop(true)}
             onOpenZones={() => setShowZonesModal(true)}
+            onOpenFullMap={handleOpenFullMap}
             onSelectCourse={handleSelectCourse}
             onSelectSky={handleSelectSky}
             onSelectQuality={handleSelectQuality}
@@ -443,12 +482,26 @@ export default function App() {
             onReturnTitle={() => {
               setRunSummary(null);
               setShowZonesModal(false);
+              setShowFullMap(false);
               setShowSuitShop(false);
               setShowTitleSettings(false);
               setPhase('title');
             }}
           />
         )}
+
+      {/* Full-Screen Live Dhaka Map Modal (Leaflet + OpenStreetMap / Esri Satellite) */}
+      {showFullMap && (
+        <FullScreenDhakaMapModal
+          playerLat={hud.playerLat}
+          playerLng={hud.playerLng}
+          playerYaw={hud.playerYaw}
+          unlockedRadiusM={hud.unlockedRadiusM}
+          playerLevel={hud.playerLevel}
+          liveTrains={hud.liveTrains}
+          onClose={handleCloseFullMap}
+        />
+      )}
 
       {/* 5-Skin Suit Shop / Wardrobe Modal with Live 3D Skyscraper Hero Preview */}
       {showSuitShop && (

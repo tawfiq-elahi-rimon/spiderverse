@@ -9,6 +9,7 @@ import type {
   InputSnapshot,
   PlayerSimState,
   SwingAnchor,
+  TrainCollider,
   Vec3,
   VehicleCollider,
 } from './types';
@@ -59,6 +60,12 @@ export interface StepEvents {
   waterSplash: boolean;
   vehicleHit: boolean;
   vehicleHitStrength: number;
+  trainHit: boolean;
+  trainHitStrength: number;
+  brakingTargetKind: 'none' | 'train' | 'vehicle';
+  brakingTargetId: string | null;
+  brakingDecel: number;
+  canBraceTargetKind: 'none' | 'train' | 'vehicle';
 }
 
 export function createInitialPlayerState(
@@ -82,6 +89,9 @@ export function createInitialPlayerState(
     swinging: false,
     diving: false,
     sprinting: false,
+    stoppingActive: false,
+    stoppingTargetKind: 'none',
+    stoppingIntensity: 0,
     steerBank: 0,
     knockbackTimer: 0,
     knockbackStrength: 0,
@@ -265,6 +275,7 @@ export function stepPlayerSimulation(
   rawDt: number,
   unlockedRadiusM = DHAKA_LEVEL0_RADIUS_M,
   vehicles: VehicleCollider[] = [],
+  trains: TrainCollider[] = [],
 ): StepEvents {
   const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
   const events: StepEvents = {
@@ -280,7 +291,17 @@ export function stepPlayerSimulation(
     waterSplash: false,
     vehicleHit: false,
     vehicleHitStrength: 0,
+    trainHit: false,
+    trainHitStrength: 0,
+    brakingTargetKind: 'none',
+    brakingTargetId: null,
+    brakingDecel: 0,
+    canBraceTargetKind: 'none',
   };
+
+  state.stoppingActive = false;
+  state.stoppingTargetKind = 'none';
+  state.stoppingIntensity = 0;
 
   // Timers
   if (state.zipCooldown > 0) state.zipCooldown = Math.max(0, state.zipCooldown - dt);
@@ -844,8 +865,152 @@ export function stepPlayerSimulation(
     }
   }
 
-  // REALISTIC MOVING VEHICLE COLLISION & VELOCITY-PROPORTIONAL KNOCKBACK
-  if (vehicles.length > 0 && state.pos.y < 4.2 && state.pos.y >= -0.4 && state.knockbackTimer <= 0) {
+  // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + SUPERHERO TRAIN-STOPPING POWER ---
+  const stopHeld = Boolean(input.stopHeld) && !inKnockback && !state.swinging && !state.wallClimbing && !state.inWater;
+  let brakedTarget = false;
+
+  if (trains.length > 0 && state.pos.y >= 11.5 && state.pos.y <= 24.5) {
+    for (let i = 0; i < trains.length; i++) {
+      const tr = trains[i];
+      const dx = state.pos.x - tr.x;
+      const dz = state.pos.z - tr.z;
+      const roofY = tr.y + tr.height;
+      const hitHalfX = tr.halfW + r * 0.78;
+      const hitHalfZ = tr.halfL + r * 0.78;
+
+      // 1. Safe Landing & Riding on Top of the 6-Coach Metro Train Roof!
+      if (
+        Math.abs(dx) < hitHalfX &&
+        Math.abs(dz) < hitHalfZ &&
+        state.pos.y >= roofY - 1.5 &&
+        state.pos.y <= roofY + 1.1 &&
+        state.vel.y <= 2.6
+      ) {
+        const impact = Math.abs(state.vel.y);
+        state.pos.y = roofY;
+        state.vel.y = 0;
+        state.grounded = true;
+        state.diving = false;
+        state.wallClimbing = false;
+        state.wallRunMode = 'none';
+        // Carry hero smoothly along the moving train roof
+        state.pos.x += tr.vx * dt;
+        state.pos.z += tr.vz * dt;
+        if (!wasGrounded) {
+          events.landed = true;
+          events.landingImpact = impact;
+        }
+        continue;
+      }
+
+      // 2. Check if standing on the tracks in front of an oncoming Metro Train
+      const frontNoseZ = tr.z + tr.dir * tr.halfL;
+      const aheadDist = (state.pos.z - frontNoseZ) * tr.dir;
+      const onTrackLevel = state.pos.y >= tr.y - 1.4 && state.pos.y < roofY - 0.55;
+
+      if (
+        onTrackLevel &&
+        Math.abs(dx) < tr.halfW + r + 1.6 &&
+        tr.speed > 0.3 &&
+        aheadDist > -3.0 &&
+        aheadDist < 26
+      ) {
+        events.canBraceTargetKind = 'train';
+
+        if (stopHeld) {
+          // SUPERHERO TRAIN-STOPPING POWER! Plant hero firmly ahead of nose and brake train!
+          brakedTarget = true;
+          state.stoppingActive = true;
+          state.stoppingTargetKind = 'train';
+          state.stoppingIntensity = Math.min(1, 0.38 + tr.speed / 36);
+          state.vel.x *= Math.exp(-12 * dt);
+          state.vel.z *= Math.exp(-12 * dt);
+          state.vel.y = 0;
+          state.pos.y = Math.max(state.pos.y, 14.2);
+          state.grounded = true;
+
+          // Face directly toward the oncoming Metro cab nose
+          state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+
+          // Prevent train nose from ever clipping through Spider-Man's hands while sliding back heroically
+          const minStandDist = 1.95;
+          if (aheadDist < minStandDist) {
+            state.pos.z = frontNoseZ + tr.dir * minStandDist;
+          } else if (aheadDist < 7.5) {
+            state.pos.z += tr.dir * tr.speed * 0.18 * dt;
+          }
+
+          state.cameraTrauma = Math.max(state.cameraTrauma, 0.18 * state.stoppingIntensity);
+          events.brakingTargetKind = 'train';
+          events.brakingTargetId = tr.id;
+          events.brakingDecel = 27.5;
+          break;
+        }
+      }
+
+      // 3. Unblocked Solid Collision with Metro Train Hull (High-Speed Knockback OR Solid Side Push-Out!)
+      if (onTrackLevel && Math.abs(dx) < hitHalfX && Math.abs(dz) < hitHalfZ) {
+        const sideSign = dx >= 0 ? 1 : -1;
+        if (tr.speed > 3.5 && state.knockbackTimer <= 0) {
+          // Realistic high-speed Metro train knockback launch!
+          const knockSpeed = Math.min(34, Math.max(14, tr.speed * 1.05));
+          const pushX = sideSign * 0.48 + (tr.vx / Math.max(1, tr.speed)) * 0.85;
+          const pushZ = tr.dir * 0.88;
+          const pushNorm = Math.max(0.01, Math.hypot(pushX, pushZ));
+
+          state.vel.x = (pushX / pushNorm) * knockSpeed;
+          state.vel.z = (pushZ / pushNorm) * knockSpeed;
+          state.vel.y = Math.min(14.5, 6.8 + knockSpeed * 0.25);
+
+          // Immediately eject cleanly outside the train hull
+          if (aheadDist > -4.0) {
+            state.pos.z = frontNoseZ + tr.dir * (r + 1.4);
+          } else {
+            state.pos.x = tr.x + sideSign * (hitHalfX + 0.5);
+          }
+          state.pos.y = Math.max(state.pos.y, 14.6);
+          state.grounded = false;
+          state.swinging = false;
+          state.anchor = null;
+          state.diving = false;
+          state.wallClimbing = false;
+          state.wallRunMode = 'none';
+
+          const strengthNorm = Math.min(1, knockSpeed / 30);
+          state.knockbackTimer = 0.48 + strengthNorm * 0.45;
+          state.knockbackStrength = strengthNorm;
+          state.characterYaw = Math.atan2(-state.vel.x, -state.vel.z);
+          state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.45 + strengthNorm * 0.4);
+          state.squashY = 0.72;
+
+          events.trainHit = true;
+          events.trainHitStrength = strengthNorm;
+          break;
+        } else {
+          // Stationary or slow train: solid AABB push-out so hero can NEVER clip through!
+          const penX = hitHalfX - Math.abs(dx);
+          const penZ = hitHalfZ - Math.abs(dz);
+          if (penX < penZ) {
+            state.pos.x = tr.x + sideSign * hitHalfX;
+            state.vel.x = 0;
+          } else {
+            const zSign = dz >= 0 ? 1 : -1;
+            state.pos.z = tr.z + zSign * hitHalfZ;
+            state.vel.z = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // --- REALISTIC MOVING VEHICLE COLLISION + SUPERHERO VEHICLE-STOPPING POWER ---
+  if (
+    !brakedTarget &&
+    vehicles.length > 0 &&
+    state.pos.y < 4.2 &&
+    state.pos.y >= -0.4 &&
+    state.knockbackTimer <= 0
+  ) {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       const dx = state.pos.x - v.x;
@@ -853,7 +1018,54 @@ export function stepPlayerSimulation(
       const hitHalfX = v.halfW + PHYSICS.playerRadius * 0.72;
       const hitHalfZ = v.halfL + PHYSICS.playerRadius * 0.72;
 
+      const norm = Math.max(0.01, Math.hypot(v.vx, v.vz));
+      const travelX = v.vx / norm;
+      const travelZ = v.vz / norm;
+      const aheadDot = dx * travelX + dz * travelZ - v.halfL;
+
+      // Check if standing in front of an oncoming Dhaka bus/car/CNG
+      if (
+        v.speed > 0.4 &&
+        Math.abs(dx) < v.halfW + r + 1.3 &&
+        aheadDot > -1.8 &&
+        aheadDot < 18 &&
+        state.pos.y < v.halfH * 2 + 0.6
+      ) {
+        if (events.canBraceTargetKind === 'none') {
+          events.canBraceTargetKind = 'vehicle';
+        }
+        if (stopHeld) {
+          brakedTarget = true;
+          state.stoppingActive = true;
+          state.stoppingTargetKind = 'vehicle';
+          state.stoppingIntensity = Math.min(1, 0.35 + v.speed / 18);
+          state.vel.x *= Math.exp(-12 * dt);
+          state.vel.z *= Math.exp(-12 * dt);
+          state.characterYaw = Math.atan2(v.x - state.pos.x, v.z - state.pos.z);
+
+          const minDist = 1.45;
+          if (aheadDot < minDist) {
+            state.pos.x = v.x + travelX * (v.halfL + minDist);
+            state.pos.z = v.z + travelZ * (v.halfL + minDist);
+          }
+
+          state.cameraTrauma = Math.max(state.cameraTrauma, 0.12 * state.stoppingIntensity);
+          events.brakingTargetKind = 'vehicle';
+          events.brakingTargetId = v.id;
+          events.brakingDecel = 25;
+          break;
+        }
+      }
+
       if (Math.abs(dx) < hitHalfX && Math.abs(dz) < hitHalfZ && state.pos.y < v.halfH * 2 + 0.45) {
+        if (v.speed <= 0.4) {
+          // Stopped vehicle: solid push-out instead of knockback
+          const sideSign = dx >= 0 ? 1 : -1;
+          state.pos.x = v.x + sideSign * hitHalfX;
+          state.vel.x = 0;
+          continue;
+        }
+
         // Compute realistic mass & velocity-proportional knockback (capped cleanly <= 25 m/s)
         const massFactor =
           v.kind === 'bus'
@@ -868,9 +1080,6 @@ export function stepPlayerSimulation(
 
         const vehSpeed = Math.max(2, v.speed);
         const knockSpeed = Math.min(25, Math.max(6.5, vehSpeed * 1.08 * massFactor));
-        const norm = Math.max(0.01, Math.hypot(v.vx, v.vz));
-        const travelX = v.vx / norm;
-        const travelZ = v.vz / norm;
 
         // Lateral deflection away from vehicle centerline so player doesn't get trapped underneath
         const sideSign = dx >= 0 ? 1 : -1;
@@ -904,6 +1113,15 @@ export function stepPlayerSimulation(
         break;
       }
     }
+  }
+
+  // Allow ready-brace stance visual when holding Left Click while grounded even before contact
+  if (!brakedTarget && stopHeld && state.grounded) {
+    state.stoppingActive = true;
+    state.stoppingTargetKind = 'none';
+    state.stoppingIntensity = 0.15;
+    state.vel.x *= Math.exp(-10 * dt);
+    state.vel.z *= Math.exp(-10 * dt);
   }
 
   // DYNAMIC LEVEL-BASED CIRCULAR DHAKA PLAYABLE BOUNDARY (centered on Shewrapara Metro Station 0,0)
