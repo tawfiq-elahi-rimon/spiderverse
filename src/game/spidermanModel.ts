@@ -1359,22 +1359,71 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   applySkin(initialSkinId);
 
   // Initialize natural heroic ready A-pose immediately so Frame 0 is never stiff/vertical!
-  leftArm.shoulder.rotation.set(0.05, 0, -0.27);
-  rightArm.shoulder.rotation.set(0.05, 0, 0.27);
-  leftArm.elbow.rotation.set(-0.30, 0, 0.125);
-  rightArm.elbow.rotation.set(-0.30, 0, -0.125);
-  leftLeg.hip.rotation.set(-0.065, 0, -0.118);
-  rightLeg.hip.rotation.set(-0.065, 0, 0.118);
-  leftLeg.knee.rotation.set(0.13, 0, 0);
-  rightLeg.knee.rotation.set(0.13, 0, 0);
-  leftLeg.ankle.rotation.set(-0.065, -0.16, 0.118);
-  rightLeg.ankle.rotation.set(-0.065, 0.16, -0.118);
+  leftArm.shoulder.rotation.set(0.06, 0, -0.25);
+  rightArm.shoulder.rotation.set(0.06, 0, 0.25);
+  leftArm.elbow.rotation.set(-0.34, 0, 0.12);
+  rightArm.elbow.rotation.set(-0.34, 0, -0.12);
+  leftLeg.hip.rotation.set(-0.07, 0, -0.118);
+  rightLeg.hip.rotation.set(-0.07, 0, 0.118);
+  leftLeg.knee.rotation.set(0.14, 0, 0);
+  rightLeg.knee.rotation.set(0.14, 0, 0);
+  leftLeg.ankle.rotation.set(-0.07, -0.15, 0.118);
+  rightLeg.ankle.rotation.set(-0.07, 0.15, -0.118);
 
   const damp = (curr: number, target: number, rate: number, dt: number): number =>
     curr + (target - curr) * (1 - Math.exp(-rate * dt));
 
+  const smoothstep = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  // --- Stateful Procedural Character Animation Machine (Idle Fidgets + Acrobatic Landing) ---
+  type IdleFidgetType =
+    | 'none'
+    | 'weightShift'
+    | 'skylineScan'
+    | 'adjustMask'
+    | 'checkWebShooter'
+    | 'shoulderRoll';
+
+  const FIDGET_POOL: Exclude<IdleFidgetType, 'none'>[] = [
+    'weightShift',
+    'skylineScan',
+    'adjustMask',
+    'checkWebShooter',
+    'shoulderRoll',
+  ];
+
+  let idleElapsed = 0;
+  let nextFidgetAt = 5.4 + Math.random() * 3.2; // 5.0–9.0s natural interval
+  let activeFidget: IdleFidgetType = 'none';
+  let lastFidget: IdleFidgetType = 'none';
+  let fidgetTime = 0;
+  let fidgetDuration = 3.2;
+  let fidgetSide: -1 | 1 = 1;
+
+  let wasGrounded = true;
+  let prevVelY = 0;
+  let landingCrouchTimer = 0;
+  let landingCrouchStrength = 0;
+
   const updatePose = (state: PlayerSimState, simTime: number, dt: number): void => {
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
     root.position.set(state.pos.x, state.pos.y, state.pos.z);
+
+    // Detect rooftop / ground landing impact for acrobatic crouch recovery
+    if (state.grounded && !wasGrounded && !state.inWater && prevVelY < -6.5) {
+      landingCrouchStrength = Math.min(1, Math.max(0.28, (-prevVelY - 6) / 34));
+      landingCrouchTimer = 0.26 + landingCrouchStrength * 0.22;
+    }
+    if (!state.grounded) {
+      landingCrouchTimer = 0;
+    } else if (landingCrouchTimer > 0) {
+      landingCrouchTimer = Math.max(0, landingCrouchTimer - safeDt);
+    }
+    wasGrounded = state.grounded;
+    prevVelY = state.vel.y;
 
     // Squash & stretch anchored cleanly at sole y = 0 so feet NEVER sink underground!
     const sy = state.squashY;
@@ -1393,42 +1442,92 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     let diff = targetYaw - root.rotation.y;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    root.rotation.y += diff * (1 - Math.exp(-15 * dt));
+    root.rotation.y += diff * (1 - Math.exp(-15 * safeDt));
 
     const speedH = Math.hypot(state.vel.x, state.vel.z);
+    const isStandingIdle =
+      state.grounded &&
+      !state.swinging &&
+      !state.wallClimbing &&
+      !state.inWater &&
+      state.knockbackTimer <= 0 &&
+      speedH <= 1.2;
+
+    // Idle fidget scheduler: triggers a random natural fidget every 5-9 seconds of standing idle,
+    // and cancels smoothly back to movement/action the instant the player moves!
+    if (isStandingIdle && landingCrouchTimer <= 0) {
+      idleElapsed += safeDt;
+      if (activeFidget === 'none') {
+        if (idleElapsed >= nextFidgetAt) {
+          const candidates = FIDGET_POOL.filter((f) => f !== lastFidget);
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          activeFidget = pick;
+          lastFidget = pick;
+          fidgetTime = 0;
+          fidgetSide = Math.random() < 0.5 ? -1 : 1;
+          fidgetDuration =
+            pick === 'skylineScan'
+              ? 3.7
+              : pick === 'weightShift'
+                ? 3.4
+                : pick === 'checkWebShooter'
+                  ? 3.3
+                  : pick === 'adjustMask'
+                    ? 3.0
+                    : 2.8;
+        }
+      } else {
+        fidgetTime += safeDt;
+        if (fidgetTime >= fidgetDuration) {
+          activeFidget = 'none';
+          fidgetTime = 0;
+          idleElapsed = 0;
+          nextFidgetAt = 5.0 + Math.random() * 4.0; // Next fidget in 5-9 seconds
+        }
+      }
+    } else {
+      activeFidget = 'none';
+      fidgetTime = 0;
+      idleElapsed = 0;
+      nextFidgetAt = 5.0 + Math.random() * 4.0;
+    }
 
     // Right-handed Z rotation sign for downward-hanging limbs (-Y):
     // Left side (-X): NEGATIVE Z tilts OUTWARD away from torso!
     // Right side (+X): POSITIVE Z tilts OUTWARD away from torso!
     let bodyPitch = 0;
     let bodyRoll = 0;
-    let hipsY = 0.953;
+    let hipsX = 0;
+    let hipsY = 0.952;
     let torsoY = 0.055;
+    let torsoPitch = 0;
+    let torsoYaw = 0;
+    let torsoRoll = 0;
     let torsoBreathScale = 1.0;
 
-    // Natural heroic ready A-pose defaults (~15.5° outward arm clearance + ~17° elbow bend + relaxed forearm curve)
-    let lShoulderX = 0.05;
-    let rShoulderX = 0.05;
-    let lShoulderZ = -0.27;
-    let rShoulderZ = 0.27;
-    let lElbowX = -0.30;
-    let rElbowX = -0.30;
-    let lElbowZ = 0.125;
-    let rElbowZ = -0.125;
+    // Natural heroic ready A-pose defaults (~14.5° outward arm clearance + ~19.5° elbow bend + relaxed forearm curve)
+    let lShoulderX = 0.06;
+    let rShoulderX = 0.06;
+    let lShoulderZ = -0.25;
+    let rShoulderZ = 0.25;
+    let lElbowX = -0.34;
+    let rElbowX = -0.34;
+    let lElbowZ = 0.12;
+    let rElbowZ = -0.12;
 
-    // Shoulder-width athletic leg stance (~7° knee flex, flat horizontal soles at minY = 0.000!)
-    let lHipX = -0.065;
-    let rHipX = -0.065;
+    // Shoulder-width athletic leg stance (~8° natural knee flex, flat horizontal soles at minY = 0.000!)
+    let lHipX = -0.07;
+    let rHipX = -0.07;
     let lHipZ = -0.118;
     let rHipZ = 0.118;
-    let lKneeX = 0.13;
-    let rKneeX = 0.13;
-    let lAnkleX = -0.065;
-    let rAnkleX = -0.065;
+    let lKneeX = 0.14;
+    let rKneeX = 0.14;
+    let lAnkleX = -0.07;
+    let rAnkleX = -0.07;
     let lAnkleZ = 0.118;
     let rAnkleZ = -0.118;
-    let lAnkleY = -0.16;
-    let rAnkleY = 0.16;
+    let lAnkleY = -0.15;
+    let rAnkleY = 0.15;
 
     let headPitch = 0;
     let headYaw = 0;
@@ -1481,46 +1580,59 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       rAnkleZ = 0;
       headPitch = -0.28;
     } else if (state.swinging && state.anchor) {
+      // Fluid pendulum poses responsive to vertical velocity (upswing tuck vs bottom whip) & A/D banking
       const isRight = state.anchor.side >= 0;
-      const climbPitch = THREE.MathUtils.clamp(-state.vel.y * 0.015, -0.42, 0.58);
-      bodyPitch = 0.34 + climbPitch;
-      bodyRoll = THREE.MathUtils.clamp(-state.steerBank * 0.44 + (isRight ? -0.14 : 0.14), -0.55, 0.55);
+      const climbNorm = THREE.MathUtils.clamp(state.vel.y / 28, -1, 1);
+      const climbPitch = THREE.MathUtils.clamp(-state.vel.y * 0.017, -0.46, 0.62);
+      bodyPitch = 0.30 + climbPitch;
+      bodyRoll = THREE.MathUtils.clamp(
+        -state.steerBank * 0.48 + (isRight ? -0.15 : 0.15),
+        -0.62,
+        0.62,
+      );
+      torsoYaw = (isRight ? -0.22 : 0.22) - state.steerBank * 0.16;
       hipsY = 0.98;
       lElbowZ = 0;
       rElbowZ = 0;
+
+      const trailArmSwing = 0.38 + Math.max(0, -climbNorm) * 0.35;
       if (isRight) {
-        rShoulderX = -2.85;
-        rShoulderZ = 0.12;
-        rElbowX = -0.15;
-        lShoulderX = 0.45;
-        lShoulderZ = -0.52;
-        lElbowX = -0.75;
+        rShoulderX = -2.88 + climbNorm * 0.14;
+        rShoulderZ = 0.14;
+        rElbowX = -0.14;
+        lShoulderX = trailArmSwing;
+        lShoulderZ = -0.56 - state.steerBank * 0.14;
+        lElbowX = -0.82;
       } else {
-        lShoulderX = -2.85;
-        lShoulderZ = -0.12;
-        lElbowX = -0.15;
-        rShoulderX = 0.45;
-        rShoulderZ = 0.52;
-        rElbowX = -0.75;
+        lShoulderX = -2.88 + climbNorm * 0.14;
+        lShoulderZ = -0.14;
+        lElbowX = -0.14;
+        rShoulderX = trailArmSwing;
+        rShoulderZ = 0.56 - state.steerBank * 0.14;
+        rElbowX = -0.82;
       }
-      lHipX = -0.95;
-      rHipX = -0.32;
+      // Heroic asymmetric pendulum leg tuck (deeper tuck on upswing, stretched whip at bottom of arc)
+      const tuck = 0.85 + Math.max(0, climbNorm) * 0.42;
+      lHipX = isRight ? -0.92 * tuck : -0.34 * tuck;
+      rHipX = isRight ? -0.34 * tuck : -0.92 * tuck;
       lHipZ = -0.06;
       rHipZ = 0.06;
-      lKneeX = 1.48;
-      rKneeX = 0.65;
-      lAnkleX = 0.15;
-      rAnkleX = 0.15;
+      lKneeX = isRight ? 1.42 * Math.min(1.15, tuck) : 0.62;
+      rKneeX = isRight ? 0.62 : 1.42 * Math.min(1.15, tuck);
+      lAnkleX = 0.18;
+      rAnkleX = 0.18;
       lAnkleZ = 0;
       rAnkleZ = 0;
-      headPitch = -0.24;
+      headPitch = -0.26 - climbNorm * 0.12;
+      headYaw = -state.steerBank * 0.22;
     } else if (state.diving) {
       bodyPitch = 1.28;
-      bodyRoll = -state.steerBank * 0.48;
+      bodyRoll = -state.steerBank * 0.52;
+      torsoYaw = -state.steerBank * 0.18;
       lShoulderX = 0.72;
       rShoulderX = 0.72;
-      lShoulderZ = -0.36;
-      rShoulderZ = 0.36;
+      lShoulderZ = -0.38;
+      rShoulderZ = 0.38;
       lElbowX = -0.35;
       rElbowX = -0.35;
       lElbowZ = 0;
@@ -1536,6 +1648,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       lAnkleZ = 0;
       rAnkleZ = 0;
       headPitch = -0.6;
+      headYaw = -state.steerBank * 0.24;
     } else if (state.wallClimbing) {
       const s = Math.sin(state.stridePhase * 1.45);
       lElbowZ = 0;
@@ -1549,6 +1662,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       if (state.wallRunMode === 'horizontal') {
         bodyPitch = 0.32;
         bodyRoll = 0.58;
+        torsoYaw = -s * 0.16;
         hipsY = 0.92 + Math.abs(s) * 0.05;
         lShoulderX = s * 1.1;
         rShoulderX = -s * 1.1;
@@ -1561,6 +1675,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       } else {
         bodyPitch = 0.56;
         hipsY = 0.92;
+        torsoYaw = s * 0.14;
         lShoulderX = -1.6 + s * 0.85;
         rShoulderX = -1.6 - s * 0.85;
         lElbowX = -0.85;
@@ -1573,130 +1688,289 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       }
     } else if (state.grounded) {
       if (speedH > 1.2) {
+        // Expressive athletic walk -> run -> full sprint with smooth arm pump, knee drive & torso counter-twist
+        const speedNorm = THREE.MathUtils.clamp((speedH - 1.2) / 26, 0.25, 1.25);
         const stride = Math.sin(state.stridePhase);
-        const sprintBoost = state.sprinting ? 1.24 : 1.0;
-        bodyPitch = 0.2 + Math.min(0.24, speedH * 0.0085);
-        hipsY = 0.95 + Math.abs(stride) * 0.04;
-        lHipX = -stride * 0.92 * sprintBoost;
-        rHipX = stride * 0.92 * sprintBoost;
-        lHipZ = -0.025;
-        rHipZ = 0.025;
-        lKneeX = Math.max(0.08, stride * 1.12);
-        rKneeX = Math.max(0.08, -stride * 1.12);
-        lShoulderX = stride * 0.95 * sprintBoost;
-        rShoulderX = -stride * 0.95 * sprintBoost;
+        const strideCos = Math.cos(state.stridePhase);
+        const sprintBoost = state.sprinting ? 1.22 : 1.0;
+        const amp = Math.min(1.22, (0.48 + speedNorm * 0.58) * sprintBoost);
+
+        bodyPitch = 0.12 + Math.min(0.32, speedH * 0.0105);
+        torsoYaw = -stride * 0.15 * Math.min(1.1, speedNorm);
+        bodyRoll = stride * 0.045;
+        hipsY = 0.935 + Math.abs(stride) * 0.048 * Math.min(1, speedNorm);
+
+        lHipX = -stride * 0.94 * amp;
+        rHipX = stride * 0.94 * amp;
+        lHipZ = -0.032;
+        rHipZ = 0.032;
+        // High heel-kick recovery on trailing leg, crisp knee lift on lead leg
+        lKneeX = Math.max(0.10, (stride > 0 ? stride * 1.22 : -strideCos * 0.35) * Math.min(1.15, amp));
+        rKneeX = Math.max(0.10, (stride < 0 ? -stride * 1.22 : strideCos * 0.35) * Math.min(1.15, amp));
+
+        lShoulderX = stride * 0.98 * amp;
+        rShoulderX = -stride * 0.98 * amp;
         lShoulderZ = -0.18;
         rShoulderZ = 0.18;
-        lElbowX = -1.0;
-        rElbowX = -1.0;
-        lElbowZ = 0;
-        rElbowZ = 0;
-        lAnkleX = 0;
-        rAnkleX = 0;
+        lElbowX = -0.88 - Math.max(0, -stride) * 0.48 * Math.min(1.1, amp);
+        rElbowX = -0.88 - Math.max(0, stride) * 0.48 * Math.min(1.1, amp);
+        lElbowZ = 0.08;
+        rElbowZ = -0.08;
+
+        lAnkleX = stride * 0.24;
+        rAnkleX = -stride * 0.24;
         lAnkleZ = 0;
         rAnkleZ = 0;
         lAnkleY = 0;
         rAnkleY = 0;
+        headPitch = -bodyPitch * 0.55;
       } else {
-        // NATURAL HUMAN HEROIC READY IDLE POSE (matches Front 3/4, Side Profile & Back guides!)
-        // Alive breathing loop: chest rise & micro ribcage expansion, gentle outward arm sway,
-        // subtle natural head glance — while soles stay 100% locked flush at minY = 0.000!
-        const breath = Math.sin(simTime * 2.05);
-        const slowSway = Math.sin(simTime * 0.72);
-        const glance = Math.sin(simTime * 0.58) * 0.11 + Math.sin(simTime * 1.25) * 0.03;
+        // NATURAL HUMAN HEROIC READY IDLE POSE + CONTINUOUS BREATHING + 5–9s IDLE FIDGETS
+        // Soles stay 100% planted & flush at minY = 0.000!
+        const breath = Math.sin(simTime * 2.1);
+        const breathChest = Math.sin(simTime * 2.1 - 0.35);
+        const slowSway = Math.sin(simTime * 0.78);
+        const glance = Math.sin(simTime * 0.54) * 0.10 + Math.sin(simTime * 1.18) * 0.03;
 
-        bodyPitch = 0.015;
-        bodyRoll = slowSway * 0.012;
-        hipsY = 0.953; // Exact flush sole grounding with 7.4° athletic knee flex & shoulder-width stance!
-        torsoY = 0.055 + breath * 0.007;
-        torsoBreathScale = 1.0 + breath * 0.014;
+        bodyPitch = 0.02 + breath * 0.006;
+        bodyRoll = slowSway * 0.014;
+        hipsY = 0.952;
+        torsoY = 0.055 + breath * 0.0085;
+        torsoBreathScale = 1.0 + breathChest * 0.017;
 
-        // Relaxed ~15.5° outward A-pose arms + ~17° natural forward elbow bend + gentle forearm curve
-        lShoulderX = 0.05 - breath * 0.02;
-        rShoulderX = 0.05 - breath * 0.02;
-        lShoulderZ = -0.27 - breath * 0.022;
-        rShoulderZ = 0.27 + breath * 0.022;
-        lElbowX = -0.30 - breath * 0.025;
-        rElbowX = -0.30 - breath * 0.025;
-        lElbowZ = 0.125;
-        rElbowZ = -0.125;
+        // Relaxed ~14.5° outward A-pose arms + ~19.5° soft elbow bend + subtle breathing lift
+        lShoulderX = 0.06 - breath * 0.028;
+        rShoulderX = 0.06 - breath * 0.028;
+        lShoulderZ = -0.25 - breath * 0.026;
+        rShoulderZ = 0.25 + breath * 0.026;
+        lElbowX = -0.34 - breath * 0.032;
+        rElbowX = -0.34 - breath * 0.032;
+        lElbowZ = 0.12;
+        rElbowZ = -0.12;
 
-        // Shoulder-width athletic leg stance (~0.39m ankle spread), subtle 7° knee flex, 9° toe-out
-        lHipX = -0.065;
-        rHipX = -0.065;
+        // Shoulder-width athletic leg stance, subtle 8° knee flex, flat soles at y = 0
+        lHipX = -0.07;
+        rHipX = -0.07;
         lHipZ = -0.118;
         rHipZ = 0.118;
-        lKneeX = 0.13;
-        rKneeX = 0.13;
-        lAnkleX = -0.065;
-        rAnkleX = -0.065;
+        lKneeX = 0.14;
+        rKneeX = 0.14;
+        lAnkleX = -0.07;
+        rAnkleX = -0.07;
         lAnkleZ = 0.118;
         rAnkleZ = -0.118;
-        lAnkleY = -0.16;
-        rAnkleY = 0.16;
+        lAnkleY = -0.15;
+        rAnkleY = 0.15;
 
-        // Alive subtle natural head glance & breath nod
-        headPitch = -0.025 + breath * 0.016;
+        headPitch = -0.02 + breath * 0.018;
         headYaw = glance;
-        headRoll = Math.sin(simTime * 0.45) * 0.03;
+        headRoll = Math.sin(simTime * 0.44) * 0.032;
+
+        // Apply active random idle fidget smoothly blended in & out
+        if (activeFidget !== 'none') {
+          const p = Math.min(1, fidgetTime / fidgetDuration);
+          const env = smoothstep(0.0, 0.18, p) * (1 - smoothstep(0.80, 1.0, p));
+
+          if (activeFidget === 'weightShift') {
+            // 1. Shift weight smoothly onto one leg (contrapposto stance, both soles planted!)
+            const shift = env * fidgetSide;
+            hipsX += shift * 0.036;
+            hipsY -= env * 0.008;
+            torsoRoll -= shift * 0.065;
+            torsoYaw += shift * 0.05;
+            if (fidgetSide > 0) {
+              // Weight on right leg, left knee relaxes slightly
+              lHipX -= env * 0.08;
+              lKneeX += env * 0.16;
+              lAnkleX -= env * 0.08;
+              rHipX += env * 0.03;
+              rKneeX -= env * 0.06;
+              rAnkleX += env * 0.03;
+              lShoulderZ -= env * 0.06;
+              rShoulderZ -= env * 0.03;
+              lElbowX -= env * 0.12;
+            } else {
+              rHipX -= env * 0.08;
+              rKneeX += env * 0.16;
+              rAnkleX -= env * 0.08;
+              lHipX += env * 0.03;
+              lKneeX -= env * 0.06;
+              lAnkleX += env * 0.03;
+              rShoulderZ += env * 0.06;
+              lShoulderZ += env * 0.03;
+              rElbowX -= env * 0.12;
+            }
+            headRoll += shift * 0.06;
+            headYaw -= shift * 0.14;
+          } else if (activeFidget === 'skylineScan') {
+            // 2. Scan the Dhaka city skyline left -> right with subtle upper-body follow-through
+            const scanWave = Math.sin(p * Math.PI * 2) * fidgetSide;
+            headYaw = scanWave * 0.56 * env + glance * (1 - env);
+            headPitch -= env * 0.15;
+            headRoll = -scanWave * 0.06 * env;
+            torsoYaw += scanWave * 0.18 * env;
+            lShoulderX += scanWave * 0.07 * env;
+            rShoulderX -= scanWave * 0.07 * env;
+          } else if (activeFidget === 'adjustMask') {
+            // 3A. Raise one hand lightly to adjust the mask / lightly scratch head/neck
+            const tap = Math.sin(p * Math.PI * 4.5) * 0.08 * smoothstep(0.24, 0.36, p) * (1 - smoothstep(0.68, 0.80, p));
+            if (fidgetSide > 0) {
+              rShoulderX = THREE.MathUtils.lerp(rShoulderX, -1.52 + tap, env);
+              rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, 0.42, env);
+              rElbowX = THREE.MathUtils.lerp(rElbowX, -1.76 - tap * 1.2, env);
+              rElbowZ = THREE.MathUtils.lerp(rElbowZ, -0.34, env);
+              headYaw = THREE.MathUtils.lerp(headYaw, -0.18, env);
+              headRoll = THREE.MathUtils.lerp(headRoll, -0.11, env);
+            } else {
+              lShoulderX = THREE.MathUtils.lerp(lShoulderX, -1.52 + tap, env);
+              lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, -0.42, env);
+              lElbowX = THREE.MathUtils.lerp(lElbowX, -1.76 - tap * 1.2, env);
+              lElbowZ = THREE.MathUtils.lerp(lElbowZ, 0.34, env);
+              headYaw = THREE.MathUtils.lerp(headYaw, 0.18, env);
+              headRoll = THREE.MathUtils.lerp(headRoll, 0.11, env);
+            }
+            headPitch = THREE.MathUtils.lerp(headPitch, 0.06, env);
+            torsoYaw += fidgetSide * -0.07 * env;
+          } else if (activeFidget === 'checkWebShooter') {
+            // 3B. Raise wrist web-shooter in front of chest and inspect / adjust nozzle
+            const inspectTap = Math.sin(p * Math.PI * 4) * 0.06 * smoothstep(0.25, 0.38, p) * (1 - smoothstep(0.66, 0.78, p));
+            lShoulderX = THREE.MathUtils.lerp(lShoulderX, -0.82, env);
+            lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, -0.15, env);
+            lElbowX = THREE.MathUtils.lerp(lElbowX, -1.36, env);
+            lElbowZ = THREE.MathUtils.lerp(lElbowZ, 0.44, env);
+
+            rShoulderX = THREE.MathUtils.lerp(rShoulderX, -0.78 + inspectTap, env);
+            rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, 0.16, env);
+            rElbowX = THREE.MathUtils.lerp(rElbowX, -1.42 - inspectTap, env);
+            rElbowZ = THREE.MathUtils.lerp(rElbowZ, -0.46, env);
+
+            headPitch = THREE.MathUtils.lerp(headPitch, 0.34, env);
+            headYaw = THREE.MathUtils.lerp(headYaw, 0.10, env);
+            torsoPitch += 0.06 * env;
+          } else if (activeFidget === 'shoulderRoll') {
+            // 4. Athletic shoulder roll / loosen-up stretch ready for action
+            const rollAng = p * Math.PI * 2;
+            const lift = Math.sin(rollAng) * env;
+            const back = (1 - Math.cos(rollAng)) * 0.5 * env;
+            torsoY += Math.max(0, lift) * 0.015;
+            torsoPitch -= back * 0.07;
+            lShoulderX += back * 0.20 - lift * 0.08;
+            rShoulderX += back * 0.20 - lift * 0.08;
+            lShoulderZ -= env * 0.09 + Math.max(0, lift) * 0.06;
+            rShoulderZ += env * 0.09 + Math.max(0, lift) * 0.06;
+            lElbowX -= back * 0.24;
+            rElbowX -= back * 0.24;
+            headRoll += Math.sin(rollAng) * 0.12 * env;
+          }
+        }
+      }
+
+      // Acrobatic superhero landing crouch overlay when hitting rooftops/ground
+      if (landingCrouchTimer > 0) {
+        const crouchEnv = Math.sin(
+          Math.min(1, landingCrouchTimer / (0.26 + landingCrouchStrength * 0.22)) * Math.PI,
+        ) * landingCrouchStrength;
+        hipsY -= crouchEnv * 0.24;
+        bodyPitch += crouchEnv * 0.52;
+        lHipX -= crouchEnv * 0.72;
+        rHipX -= crouchEnv * 0.58;
+        lKneeX += crouchEnv * 1.18;
+        rKneeX += crouchEnv * 0.96;
+        lAnkleX -= crouchEnv * 0.46;
+        rAnkleX -= crouchEnv * 0.38;
+        lShoulderX = THREE.MathUtils.lerp(lShoulderX, -0.55, crouchEnv);
+        rShoulderX = THREE.MathUtils.lerp(rShoulderX, 0.65, crouchEnv);
+        lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, -0.45, crouchEnv);
+        rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, 0.55, crouchEnv);
+        lElbowX = THREE.MathUtils.lerp(lElbowX, -0.42, crouchEnv);
+        rElbowX = THREE.MathUtils.lerp(rElbowX, -0.82, crouchEnv);
+        headPitch -= crouchEnv * 0.36;
       }
     } else {
-      const trickSpin = state.trickTimer > 0 ? Math.sin(state.trickTimer * Math.PI * 2.4) * 0.72 : 0;
-      bodyPitch = 0.2 + trickSpin;
-      bodyRoll = -state.steerBank * 0.36;
-      lShoulderX = -1.05;
-      rShoulderX = -0.68;
-      lShoulderZ = -0.5;
-      rShoulderZ = 0.5;
-      lElbowX = -0.68;
-      rElbowX = -0.68;
+      // Expressive Jump Launch (upward knee tuck + drive arms) -> Apex -> Airborne Descent + A/D Banking
+      const trickSpin = state.trickTimer > 0 ? Math.sin(state.trickTimer * Math.PI * 2.4) * 0.78 : 0;
+      const rising = state.vel.y > 3.5;
+      const riseFactor = THREE.MathUtils.clamp(state.vel.y / 22, -1, 1);
+
+      bodyPitch = (rising ? 0.14 : 0.26) + trickSpin;
+      bodyRoll = -state.steerBank * 0.44;
+      torsoYaw = -state.steerBank * 0.20 + (rising ? 0.14 : -0.08);
+
+      if (rising) {
+        // Dynamic upward launch & knee-tuck jump pose
+        lShoulderX = -1.35 - riseFactor * 0.35;
+        rShoulderX = -0.55;
+        lShoulderZ = -0.46;
+        rShoulderZ = 0.54;
+        lElbowX = -0.62;
+        rElbowX = -0.88;
+        lHipX = -1.08;
+        rHipX = -0.18;
+        lKneeX = 1.52;
+        rKneeX = 0.42;
+      } else {
+        // Agile airborne glide / ready-to-swing pose
+        lShoulderX = -0.92;
+        rShoulderX = -0.64;
+        lShoulderZ = -0.54 - state.steerBank * 0.14;
+        rShoulderZ = 0.54 - state.steerBank * 0.14;
+        lElbowX = -0.72;
+        rElbowX = -0.72;
+        lHipX = -0.74;
+        rHipX = -0.32;
+        lKneeX = 1.24;
+        rKneeX = 0.68;
+      }
       lElbowZ = 0;
       rElbowZ = 0;
-      lHipX = -0.78;
-      rHipX = -0.26;
       lHipZ = -0.05;
       rHipZ = 0.05;
-      lKneeX = 1.28;
-      rKneeX = 0.62;
-      lAnkleX = 0.15;
-      rAnkleX = 0.15;
+      lAnkleX = 0.18;
+      rAnkleX = 0.18;
       lAnkleZ = 0;
       rAnkleZ = 0;
+      headPitch = rising ? -0.18 : 0.12;
+      headYaw = -state.steerBank * 0.25;
     }
 
-    hips.position.y = damp(hips.position.y, hipsY, 18, dt);
-    torsoPivot.position.y = damp(torsoPivot.position.y, torsoY, 16, dt);
-    const curBreath = damp(torsoMesh.scale.z, torsoBreathScale, 12, dt);
+    hips.position.x = damp(hips.position.x, hipsX, 12, safeDt);
+    hips.position.y = damp(hips.position.y, hipsY, 18, safeDt);
+    torsoPivot.position.y = damp(torsoPivot.position.y, torsoY, 16, safeDt);
+    torsoPivot.rotation.x = damp(torsoPivot.rotation.x, torsoPitch, 14, safeDt);
+    torsoPivot.rotation.y = damp(torsoPivot.rotation.y, torsoYaw, 12, safeDt);
+    torsoPivot.rotation.z = damp(torsoPivot.rotation.z, torsoRoll, 12, safeDt);
+
+    const curBreath = damp(torsoMesh.scale.z, torsoBreathScale, 12, safeDt);
     torsoMesh.scale.set(1 + (curBreath - 1) * 0.55, 1, curBreath);
 
-    hips.rotation.x = damp(hips.rotation.x, bodyPitch, 14, dt);
-    hips.rotation.z = damp(hips.rotation.z, bodyRoll, 12, dt);
+    hips.rotation.x = damp(hips.rotation.x, bodyPitch, 14, safeDt);
+    hips.rotation.z = damp(hips.rotation.z, bodyRoll, 12, safeDt);
 
-    headPivot.rotation.x = damp(headPivot.rotation.x, headPitch, 12, dt);
-    headPivot.rotation.y = damp(headPivot.rotation.y, headYaw, 8, dt);
-    headPivot.rotation.z = damp(headPivot.rotation.z, headRoll, 8, dt);
+    headPivot.rotation.x = damp(headPivot.rotation.x, headPitch, 12, safeDt);
+    headPivot.rotation.y = damp(headPivot.rotation.y, headYaw, 9, safeDt);
+    headPivot.rotation.z = damp(headPivot.rotation.z, headRoll, 9, safeDt);
 
-    leftArm.shoulder.rotation.x = damp(leftArm.shoulder.rotation.x, lShoulderX, 16, dt);
-    rightArm.shoulder.rotation.x = damp(rightArm.shoulder.rotation.x, rShoulderX, 16, dt);
-    leftArm.shoulder.rotation.z = damp(leftArm.shoulder.rotation.z, lShoulderZ, 16, dt);
-    rightArm.shoulder.rotation.z = damp(rightArm.shoulder.rotation.z, rShoulderZ, 16, dt);
-    leftArm.elbow.rotation.x = damp(leftArm.elbow.rotation.x, lElbowX, 16, dt);
-    rightArm.elbow.rotation.x = damp(rightArm.elbow.rotation.x, rElbowX, 16, dt);
-    leftArm.elbow.rotation.z = damp(leftArm.elbow.rotation.z, lElbowZ, 16, dt);
-    rightArm.elbow.rotation.z = damp(rightArm.elbow.rotation.z, rElbowZ, 16, dt);
+    leftArm.shoulder.rotation.x = damp(leftArm.shoulder.rotation.x, lShoulderX, 15, safeDt);
+    rightArm.shoulder.rotation.x = damp(rightArm.shoulder.rotation.x, rShoulderX, 15, safeDt);
+    leftArm.shoulder.rotation.z = damp(leftArm.shoulder.rotation.z, lShoulderZ, 15, safeDt);
+    rightArm.shoulder.rotation.z = damp(rightArm.shoulder.rotation.z, rShoulderZ, 15, safeDt);
+    leftArm.elbow.rotation.x = damp(leftArm.elbow.rotation.x, lElbowX, 15, safeDt);
+    rightArm.elbow.rotation.x = damp(rightArm.elbow.rotation.x, rElbowX, 15, safeDt);
+    leftArm.elbow.rotation.z = damp(leftArm.elbow.rotation.z, lElbowZ, 15, safeDt);
+    rightArm.elbow.rotation.z = damp(rightArm.elbow.rotation.z, rElbowZ, 15, safeDt);
 
-    leftLeg.hip.rotation.x = damp(leftLeg.hip.rotation.x, lHipX, 16, dt);
-    rightLeg.hip.rotation.x = damp(rightLeg.hip.rotation.x, rHipX, 16, dt);
-    leftLeg.hip.rotation.z = damp(leftLeg.hip.rotation.z, lHipZ, 16, dt);
-    rightLeg.hip.rotation.z = damp(rightLeg.hip.rotation.z, rHipZ, 16, dt);
-    leftLeg.knee.rotation.x = damp(leftLeg.knee.rotation.x, lKneeX, 16, dt);
-    rightLeg.knee.rotation.x = damp(rightLeg.knee.rotation.x, rKneeX, 16, dt);
-    leftLeg.ankle.rotation.x = damp(leftLeg.ankle.rotation.x, lAnkleX, 16, dt);
-    rightLeg.ankle.rotation.x = damp(rightLeg.ankle.rotation.x, rAnkleX, 16, dt);
-    leftLeg.ankle.rotation.z = damp(leftLeg.ankle.rotation.z, lAnkleZ, 16, dt);
-    rightLeg.ankle.rotation.z = damp(rightLeg.ankle.rotation.z, rAnkleZ, 16, dt);
-    leftLeg.ankle.rotation.y = damp(leftLeg.ankle.rotation.y, lAnkleY, 16, dt);
-    rightLeg.ankle.rotation.y = damp(rightLeg.ankle.rotation.y, rAnkleY, 16, dt);
+    leftLeg.hip.rotation.x = damp(leftLeg.hip.rotation.x, lHipX, 16, safeDt);
+    rightLeg.hip.rotation.x = damp(rightLeg.hip.rotation.x, rHipX, 16, safeDt);
+    leftLeg.hip.rotation.z = damp(leftLeg.hip.rotation.z, lHipZ, 16, safeDt);
+    rightLeg.hip.rotation.z = damp(rightLeg.hip.rotation.z, rHipZ, 16, safeDt);
+    leftLeg.knee.rotation.x = damp(leftLeg.knee.rotation.x, lKneeX, 16, safeDt);
+    rightLeg.knee.rotation.x = damp(rightLeg.knee.rotation.x, rKneeX, 16, safeDt);
+    leftLeg.ankle.rotation.x = damp(leftLeg.ankle.rotation.x, lAnkleX, 16, safeDt);
+    rightLeg.ankle.rotation.x = damp(rightLeg.ankle.rotation.x, rAnkleX, 16, safeDt);
+    leftLeg.ankle.rotation.z = damp(leftLeg.ankle.rotation.z, lAnkleZ, 16, safeDt);
+    rightLeg.ankle.rotation.z = damp(rightLeg.ankle.rotation.z, rAnkleZ, 16, safeDt);
+    leftLeg.ankle.rotation.y = damp(leftLeg.ankle.rotation.y, lAnkleY, 16, safeDt);
+    rightLeg.ankle.rotation.y = damp(rightLeg.ankle.rotation.y, rAnkleY, 16, safeDt);
   };
 
   return {

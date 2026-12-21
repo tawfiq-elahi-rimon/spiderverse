@@ -323,3 +323,42 @@ test('Moving Dhaka traffic vehicles deliver realistic speed & mass proportional 
   assert.ok(busHit.speed <= 26, `Expected knockback speed to remain realistically capped, got ${busHit.speed}`);
   assert.ok(busHit.state.knockbackTimer > 0.3, 'Expected brief knockback recovery timer');
 });
+
+test('West of Shewrapara has dense, solid collidable buildings balanced with East side', () => {
+  const buildings = generateCityBuildings();
+  const regular = buildings.filter((b) => b.style !== 'metroStation' && b.style !== 'metroPier');
+
+  const westBuildings = regular.filter((b) => b.x < -80);
+  const eastBuildings = regular.filter((b) => b.x > 80);
+  const westShewrapara = regular.filter(
+    (b) => b.x < -80 && b.x > -1000 && b.z > -600 && b.z < 600,
+  );
+
+  assert.ok(
+    westBuildings.length >= 350,
+    `Expected dense West-side Dhaka coverage (>= 350 solid buildings), got ${westBuildings.length}`,
+  );
+  assert.ok(
+    eastBuildings.length >= 300,
+    `Expected dense East-side Dhaka coverage (>= 300 solid buildings), got ${eastBuildings.length}`,
+  );
+  assert.ok(
+    westShewrapara.length >= 60,
+    `Expected dense West Shewrapara / Pirerbagh coverage (>= 60 solid buildings), got ${westShewrapara.length}`,
+  );
+
+  // Verify player CANNOT walk through a West Shewrapara building wall (exact AABB collision!)
+  const target = westShewrapara[0];
+  const state = createInitialPlayerState(
+    { x: target.x + target.width * 0.5 + 3.0, y: 0, z: target.z },
+    -Math.PI / 2, // Facing West (-X) directly into building
+  );
+  for (let i = 0; i < 45; i++) {
+    stepPlayerSimulation(state, emptyInput({ forward: true }), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.ok(
+    state.pos.x >= target.x + target.width * 0.5 + 1.1,
+    `Player clipped into West-side building ${target.id}: x=${state.pos.x}, wall=${target.x + target.width * 0.5}`,
+  );
+});
+

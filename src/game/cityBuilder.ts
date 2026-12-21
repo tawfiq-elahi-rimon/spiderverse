@@ -860,39 +860,42 @@ export function buildCityScene(
     cloudGroup.position.z = ((simTime * 2.8) % 900) - 450;
   };
 
-  // --- 10. Authentic Dhaka Buildings (Terracotta, Cream, Sky-Blue, Pastel Yellow, Commercial Glass) ---
+  // --- 10. Authentic Dhaka Buildings (Batched InstancedMesh — Single Source of Truth with Colliders!) ---
   const facadeMaterials: THREE.MeshStandardMaterial[] = [];
   for (let i = 0; i < 6; i++) {
     const texSet = createFacadeTextureSet(i, maxAnisotropy);
     trackTex(texSet.map);
     trackTex(texSet.emissiveMap);
     trackTex(texSet.bumpMap);
+    trackTex(texSet.roughnessMap);
     const isGlass = i === 5;
     facadeMaterials.push(
       trackMat(
         new THREE.MeshStandardMaterial({
           map: texSet.map,
-          emissive: new THREE.Color(0xffbd73),
+          emissive: new THREE.Color(0xf5b76e),
           emissiveMap: texSet.emissiveMap,
           emissiveIntensity: 0.14, // Dynamically tuned by applyLightingMood(preset)
           bumpMap: texSet.bumpMap,
-          bumpScale: isGlass ? 0.12 : 0.28,
-          roughness: isGlass ? 0.24 : 0.78,
-          metalness: isGlass ? 0.58 : 0.05,
+          bumpScale: isGlass ? 0.14 : 0.32,
+          roughnessMap: texSet.roughnessMap,
+          roughness: 1.0, // Driven by roughnessMap: concrete ~0.82-0.91, recessed glass ~0.30-0.38
+          metalness: isGlass ? 0.34 : 0.04,
         }),
       ),
     );
   }
 
-  const roofMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x99958e, roughness: 0.88 }));
-  const curbMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb2ada4, roughness: 0.84 }));
+  const roofMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x8e8a82, roughness: 0.90, metalness: 0.03 }));
+  const curbMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xa9a399, roughness: 0.86, metalness: 0.03 }));
+  const ledgeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb4aea4, roughness: 0.85, metalness: 0.04 }));
   const shopMaterials: THREE.MeshBasicMaterial[] = [];
   for (let s = 0; s < 6; s++) {
     const stex = trackTex(createShopfrontTexture(s, maxAnisotropy));
     shopMaterials.push(trackMat(new THREE.MeshBasicMaterial({ map: stex })));
   }
 
-  // Reusable BoxGeometries with pre-scaled side-wall V UVs so 50–72 story Dhaka skyscrapers
+  // Reusable BoxGeometries with pre-scaled side-wall V UVs so 14-to-72 story Dhaka buildings
   // display crisp, non-stretched floor-by-floor windows with ZERO extra materials!
   const createTiledBoxGeo = (vRepeat: number): THREE.BoxGeometry => {
     const geo = new THREE.BoxGeometry(1, 1, 1);
@@ -910,10 +913,10 @@ export function buildCityScene(
 
   const unitBoxGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const tierGeos = [
-    createTiledBoxGeo(2), // up to 110m
-    createTiledBoxGeo(4), // 110m - 165m
-    createTiledBoxGeo(5), // 165m - 210m
-    createTiledBoxGeo(6), // 210m - 260m (60-72 stories!)
+    createTiledBoxGeo(1.5), // < 85m (14-24 stories)
+    createTiledBoxGeo(3.0), // 85m - 135m (24-38 stories)
+    createTiledBoxGeo(4.5), // 135m - 190m (38-54 stories)
+    createTiledBoxGeo(6.0), // 190m - 260m (54-72 stories)
   ];
   const shopSignGeo = trackGeo(new THREE.PlaneGeometry(1, 3.8));
 
@@ -921,29 +924,29 @@ export function buildCityScene(
     (b) => b.style !== 'metroStation' && b.style !== 'metroPier',
   );
 
+  // Bucket every single solid building by (paletteIndex 0..5, heightTier 0..3) for ultra-fast InstancedMesh rendering
+  const buildingBuckets: BuildingBox[][][] = Array.from({ length: 6 }, () =>
+    Array.from({ length: 4 }, () => []),
+  );
+
   const blackTanks: Array<{ x: number; y: number; z: number; s: number }> = [];
   const blueTanks: Array<{ x: number; y: number; z: number; s: number }> = [];
   const stairHouses: Array<{ x: number; y: number; z: number; w: number; h: number; d: number }> = [];
+  const acUnits: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
+  const antennas: Array<{ x: number; y: number; z: number; h: number }> = [];
   const curbTransforms: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
+  const ledgeTransforms: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
 
   for (let i = 0; i < regularBuildings.length; i++) {
     const b = regularBuildings[i];
     const matIdx = b.style === 'glassTower' ? 5 : b.paletteIndex % 5;
-    const wallMat = facadeMaterials[matIdx];
-    const tierIdx = b.height < 110 ? 0 : b.height < 165 ? 1 : b.height < 210 ? 2 : 3;
+    const tierIdx = b.height < 85 ? 0 : b.height < 135 ? 1 : b.height < 190 ? 2 : 3;
+    buildingBuckets[matIdx][tierIdx].push(b);
 
-    // Exact roof deck top sits at precisely y = b.height (0px sinking, 0px floating!)
-    const mesh = new THREE.Mesh(tierGeos[tierIdx], [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat]);
-    mesh.scale.set(b.width, b.height, b.depth);
-    mesh.position.set(b.x, b.height * 0.5, b.z);
-    mesh.castShadow = b.height >= 40 && Math.hypot(b.x, b.z) < 580;
-    mesh.receiveShadow = true;
-    staticGroup.add(mesh);
-
-    // True HOLLOW perimeter rooftop parapet curbs (4 thin outer edge ledges, leaving the interior roof
+    // True HOLLOW perimeter rooftop parapet walls (4 thin outer edge walls, leaving interior roof
     // deck 100% open & flat at exact y = b.height — zero boot clipping!)
-    const curbThick = 0.65;
-    const curbH = 0.92;
+    const curbThick = 0.62;
+    const curbH = b.style === 'glassTower' ? 1.15 : 0.92;
     const curbY = b.height + curbH * 0.5;
     const halfW = b.width * 0.5 - curbThick * 0.5;
     const halfD = b.depth * 0.5 - curbThick * 0.5;
@@ -953,6 +956,31 @@ export function buildCityScene(
       { x: b.x - halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
       { x: b.x + halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
     );
+
+    // Subtle architectural floor-band ledges / cornice bands on medium & tall buildings
+    if (b.height >= 70) {
+      // Upper roof-line cornice collar
+      ledgeTransforms.push({
+        x: b.x,
+        y: b.height - 0.5,
+        z: b.z,
+        sx: b.width + 0.72,
+        sy: 0.72,
+        sz: b.depth + 0.72,
+      });
+    }
+    if (b.height >= 125) {
+      // Mid-tower mechanical floor belt course
+      const midY = Math.round(b.height * (0.48 + (i % 3) * 0.06));
+      ledgeTransforms.push({
+        x: b.x,
+        y: midY,
+        z: b.z,
+        sx: b.width + 0.64,
+        sy: 0.85,
+        sz: b.depth + 0.64,
+      });
+    }
 
     if (b.hasWaterTank) {
       const tx = b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.26);
@@ -975,6 +1003,30 @@ export function buildCityScene(
       });
     }
 
+    // Rooftop AC chiller / HVAC units on commercial & tall buildings (skip spawn overlook rooftop!)
+    if (b.id !== 'shewrapara-spawn-plaza' && (b.style !== 'residential' || i % 3 === 0)) {
+      const ax = b.x + (i % 2 === 0 ? -1 : 1) * (b.width * 0.22);
+      const az = b.z + (i % 2 === 0 ? 1 : -1) * (b.depth * 0.22);
+      acUnits.push({
+        x: ax,
+        y: b.height + 0.65,
+        z: az,
+        sx: 2.2 + (i % 3) * 0.55,
+        sy: 1.3,
+        sz: 1.7 + (i % 2) * 0.45,
+      });
+    }
+
+    // Slim rooftop telecom antennas / lightning spires on tall towers
+    if (b.id !== 'shewrapara-spawn-plaza' && b.height >= 145 && i % 3 === 0) {
+      antennas.push({
+        x: b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.18),
+        y: b.height,
+        z: b.z - (i % 2 === 0 ? 1 : -1) * (b.depth * 0.18),
+        h: 7 + (i % 4) * 3.5,
+      });
+    }
+
     if (b.hasShopfront) {
       const corridorX = getCorridorCenterX(b.z);
       const faceEast = b.x < corridorX;
@@ -990,9 +1042,49 @@ export function buildCityScene(
     }
   }
 
-  // Batched Rooftop Hollow Perimeter Parapet Curbs (single InstancedMesh draw call!)
+  // Render every solid building via batched InstancedMesh (<= 24 draw calls for 1,000+ buildings!)
+  // Subtle per-building tonal variation keeps adjacent facades natural and non-repetitive.
+  const toneRand = seeded(48271);
+  for (let mIdx = 0; mIdx < 6; mIdx++) {
+    const wallMat = facadeMaterials[mIdx];
+    const matArray = [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat];
+    for (let tIdx = 0; tIdx < 4; tIdx++) {
+      const list = buildingBuckets[mIdx][tIdx];
+      if (list.length === 0) continue;
+
+      const im = new THREE.InstancedMesh(tierGeos[tIdx], matArray, list.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
+
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        // Exact roof deck top sits at precisely y = b.height (matches AABB collider 1:1!)
+        dummy.position.set(b.x, b.height * 0.5, b.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(b.width, b.height, b.depth);
+        dummy.updateMatrix();
+        im.setMatrixAt(i, dummy.matrix);
+
+        // Subtle organic plaster/concrete tone shift (0.90..1.05) per building
+        const lum = 0.91 + toneRand() * 0.13;
+        const warmth = (toneRand() - 0.5) * 0.04;
+        colorTmp.setRGB(
+          Math.min(1.06, lum + warmth),
+          lum,
+          Math.min(1.06, lum - warmth * 0.8),
+        );
+        im.setColorAt(i, colorTmp);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      staticGroup.add(im);
+    }
+  }
+
+  // Batched Rooftop Hollow Perimeter Parapet Walls (single InstancedMesh draw call!)
   if (curbTransforms.length > 0) {
     const curbIm = new THREE.InstancedMesh(unitBoxGeo, curbMat, curbTransforms.length);
+    curbIm.receiveShadow = true;
     for (let i = 0; i < curbTransforms.length; i++) {
       const c = curbTransforms[i];
       dummy.position.set(c.x, c.y, c.z);
@@ -1005,10 +1097,27 @@ export function buildCityScene(
     staticGroup.add(curbIm);
   }
 
-  // Batched Rooftop Water Tanks & Stair-Houses
+  // Batched Architectural Floor-Band Cornice Ledges
+  if (ledgeTransforms.length > 0) {
+    const ledgeIm = new THREE.InstancedMesh(unitBoxGeo, ledgeMat, ledgeTransforms.length);
+    for (let i = 0; i < ledgeTransforms.length; i++) {
+      const l = ledgeTransforms[i];
+      dummy.position.set(l.x, l.y, l.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(l.sx, l.sy, l.sz);
+      dummy.updateMatrix();
+      ledgeIm.setMatrixAt(i, dummy.matrix);
+    }
+    ledgeIm.instanceMatrix.needsUpdate = true;
+    staticGroup.add(ledgeIm);
+  }
+
+  // Batched Rooftop Water Tanks, Stair/Elevator Penthouse Shafts, AC Units & Telecom Antennas
   const tankGeo = trackGeo(new THREE.CylinderGeometry(1.05, 1.1, 2.2, 10));
-  const blackTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.45 }));
-  const blueTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c69b5, roughness: 0.42 }));
+  const blackTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.62, metalness: 0.08 }));
+  const blueTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x235e96, roughness: 0.58, metalness: 0.08 }));
+  const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32 }));
+  const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72 }));
 
   if (blackTanks.length > 0) {
     const im = new THREE.InstancedMesh(tankGeo, blackTankMat, blackTanks.length);
@@ -1035,12 +1144,37 @@ export function buildCityScene(
     staticGroup.add(im);
   }
   if (stairHouses.length > 0) {
-    const shMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc8bfb4, roughness: 0.85 }));
+    const shMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xbdb5aa, roughness: 0.88, metalness: 0.03 }));
     const im = new THREE.InstancedMesh(unitBoxGeo, shMat, stairHouses.length);
     stairHouses.forEach((s, idx) => {
       dummy.position.set(s.x, s.y, s.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(s.w, s.h, s.d);
+      dummy.updateMatrix();
+      im.setMatrixAt(idx, dummy.matrix);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    staticGroup.add(im);
+  }
+  if (acUnits.length > 0) {
+    const im = new THREE.InstancedMesh(unitBoxGeo, acUnitMat, acUnits.length);
+    acUnits.forEach((a, idx) => {
+      dummy.position.set(a.x, a.y, a.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(a.sx, a.sy, a.sz);
+      dummy.updateMatrix();
+      im.setMatrixAt(idx, dummy.matrix);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    staticGroup.add(im);
+  }
+  if (antennas.length > 0) {
+    const antennaGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.22, 1, 6));
+    const im = new THREE.InstancedMesh(antennaGeo, antennaMat, antennas.length);
+    antennas.forEach((a, idx) => {
+      dummy.position.set(a.x, a.y + a.h * 0.5, a.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, a.h, 1);
       dummy.updateMatrix();
       im.setMatrixAt(idx, dummy.matrix);
     });
@@ -1137,56 +1271,25 @@ export function buildCityScene(
   bulbMesh.instanceMatrix.needsUpdate = true;
   staticGroup.add(poleMesh, bulbMesh);
 
-  // --- 12. Instanced Mid-Range 360° Dhaka Cityscape Fabric (within 2.8 km Core Zone) ---
-  const outerMax = 920;
-  const outerMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.05 }));
-  const outerMesh = new THREE.InstancedMesh(unitBoxGeo, outerMat, outerMax);
-  const outerPalette = [0xd6c0a6, 0xe4ddd4, 0xe2c78f, 0x9ab9cc, 0xc2715c, 0x627a90];
-  let oIdx = 0;
-
-  for (let i = 0; i < 1800 && oIdx < outerMax; i++) {
-    const angle = rand() * Math.PI * 2;
-    const rad = 290 + Math.sqrt(rand()) * (DHAKA_LEVEL0_RADIUS_M - 340);
-    const x = Math.cos(angle) * rad;
-    const z = Math.sin(angle) * rad;
-
-    if (Math.abs(x - getCorridorCenterX(z)) < 145) continue;
-    if (isInsideTejgaonRunway(x, z) || isInsideAgargaonLake(x, z)) continue;
-
-    const w = 20 + rand() * 26;
-    const d = 20 + rand() * 26;
-    const h = 75 + rand() * 135;
-
-    dummy.position.set(x, h * 0.5, z);
-    dummy.rotation.set(0, (rand() - 0.5) * 0.25, 0);
-    dummy.scale.set(w, h, d);
-    dummy.updateMatrix();
-    outerMesh.setMatrixAt(oIdx, dummy.matrix);
-    colorTmp.setHex(outerPalette[Math.floor(rand() * outerPalette.length)]);
-    outerMesh.setColorAt(oIdx, colorTmp);
-    oIdx++;
-  }
-  outerMesh.count = oIdx;
-  outerMesh.instanceMatrix.needsUpdate = true;
-  if (outerMesh.instanceColor) outerMesh.instanceColor.needsUpdate = true;
-  staticGroup.add(outerMesh);
-
-  // --- 13. Atmospheric Distant Shadow Skyscrapers Beyond Active Boundary ---
-  const shadowMax = 460;
+  // --- 12. Atmospheric Distant Horizon Silhouettes STRICTLY OUTSIDE Active Playable Boundary ---
+  // Scaled dynamically with unlockedRadiusM so fog-tinted horizon silhouettes NEVER enter the playable circle!
+  const shadowGroup = new THREE.Group();
+  const shadowMax = 420;
   const shadowMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x8ea4ba,
-      roughness: 0.95,
+      roughness: 0.96,
       metalness: 0.0,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.62,
     }),
   );
   const shadowMesh = new THREE.InstancedMesh(unitBoxGeo, shadowMat, shadowMax);
   let shIdx = 0;
   for (let i = 0; i < shadowMax; i++) {
     const angle = (i / shadowMax) * Math.PI * 2 + (rand() - 0.5) * 0.04;
-    const rad = DHAKA_LEVEL0_RADIUS_M + 180 + rand() * 2400;
+    // Normalized around DHAKA_LEVEL0_RADIUS_M so scaling shadowGroup keeps all silhouettes outside boundary!
+    const rad = DHAKA_LEVEL0_RADIUS_M + 260 + rand() * 2200;
     const x = Math.cos(angle) * rad;
     const z = Math.sin(angle) * rad;
     const w = 34 + rand() * 44;
@@ -1199,9 +1302,10 @@ export function buildCityScene(
     shadowMesh.setMatrixAt(shIdx++, dummy.matrix);
   }
   shadowMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(shadowMesh);
+  shadowGroup.add(shadowMesh);
+  group.add(shadowGroup);
 
-  // --- 14. Drifting Low-Poly Puffy White Clouds (high above the 60–70 story skyline) ---
+  // --- 13. Drifting Low-Poly Puffy White Clouds (high above the 60–70 story skyline) ---
   const cloudGroup = new THREE.Group();
   const cloudPuffGeo = trackGeo(new THREE.DodecahedronGeometry(30, 1));
   const cloudMat = trackMat(
@@ -1232,7 +1336,7 @@ export function buildCityScene(
   cloudGroup.add(cloudMesh);
   group.add(cloudGroup);
 
-  // --- 15. Dynamic Translucent Circular Playable Boundary Ring (resizes with Level 0 -> 20!) ---
+  // --- 14. Dynamic Translucent Circular Playable Boundary Ring (resizes with Level 0 -> 20!) ---
   const boundaryTex = trackTex(createBoundaryWallTexture());
   const boundaryMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -1266,6 +1370,8 @@ export function buildCityScene(
 
   const setUnlockedRadius = (radiusM: number, playerLevel: number): void => {
     boundaryWall.scale.set(radiusM, 1, radiusM);
+    const horizonScale = Math.max(1, radiusM / DHAKA_LEVEL0_RADIUS_M);
+    shadowGroup.scale.set(horizonScale, 1, horizonScale);
     activeStations = getUnlockedStations(playerLevel);
   };
 

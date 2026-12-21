@@ -385,42 +385,92 @@ export function generateCityBuildings(): BuildingBox[] {
     const roadHalfClearance = nearStation ? 35 : 26;
     if (Math.abs(x - cx) < roadHalfClearance + w * 0.5) return true;
 
-    // Keep major East-West cross-avenues clear at Shewrapara (z=160), Kazipara (z=-900), Agargaon (z=1440)
-    if (Math.abs(z - 160) < 15 + d * 0.5) return true;
+    // Keep all East-West arterial avenues clear (-1820, -900, 75, 160, 1460, 2760)
+    if (Math.abs(z - -1820) < 14 + d * 0.5) return true;
     if (Math.abs(z - -900) < 14 + d * 0.5) return true;
-    if (Math.abs(z - 1440) < 14 + d * 0.5) return true;
+    if (Math.abs(z - 75) < 14 + d * 0.5) return true;
+    if (Math.abs(z - 160) < 15 + d * 0.5) return true;
+    if (Math.abs(z - 1460) < 14 + d * 0.5) return true;
+    if (Math.abs(z - 2760) < 14 + d * 0.5) return true;
 
     // Keep spawn skyscraper plaza & dramatic frontal vista corridor clear
     if (Math.abs(x - -44) < 22 + w * 0.5 && Math.abs(z - 78) < 24 + d * 0.5) return true;
     return false;
   };
 
-  // 4. Towering 50–72 Story Begum Rokeya Sarani Mega-Skyscrapers (West & East sides)
+  // Spatial hash grid for O(1) overlap rejection while generating 1,000+ solid Dhaka buildings
+  const cellSize = 90;
+  const spatialCells = new Map<string, BuildingBox[]>();
+  const registerSpatial = (b: BuildingBox): void => {
+    const minCx = Math.floor((b.x - b.width * 0.5 - 12) / cellSize);
+    const maxCx = Math.floor((b.x + b.width * 0.5 + 12) / cellSize);
+    const minCz = Math.floor((b.z - b.depth * 0.5 - 12) / cellSize);
+    const maxCz = Math.floor((b.z + b.depth * 0.5 + 12) / cellSize);
+    for (let gx = minCx; gx <= maxCx; gx++) {
+      for (let gz = minCz; gz <= maxCz; gz++) {
+        const key = `${gx},${gz}`;
+        let list = spatialCells.get(key);
+        if (!list) {
+          list = [];
+          spatialCells.set(key, list);
+        }
+        list.push(b);
+      }
+    }
+  };
+  for (let i = 0; i < buildings.length; i++) {
+    registerSpatial(buildings[i]);
+  }
+
+  const overlapsExisting = (x: number, z: number, w: number, d: number, pad = 9): boolean => {
+    const minCx = Math.floor((x - w * 0.5 - pad) / cellSize);
+    const maxCx = Math.floor((x + w * 0.5 + pad) / cellSize);
+    const minCz = Math.floor((z - d * 0.5 - pad) / cellSize);
+    const maxCz = Math.floor((z + d * 0.5 + pad) / cellSize);
+    for (let gx = minCx; gx <= maxCx; gx++) {
+      for (let gz = minCz; gz <= maxCz; gz++) {
+        const list = spatialCells.get(`${gx},${gz}`);
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+          const o = list[j];
+          if (
+            Math.abs(x - o.x) < (w + o.width) * 0.5 + pad &&
+            Math.abs(z - o.z) < (d + o.depth) * 0.5 + pad
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  // 4. Towering 44–72 Story Begum Rokeya Sarani Mega-Skyscrapers (West & East sides)
   let bIdx = 0;
   for (let z = -2650; z <= 2750; z += 48) {
     const cx = getCorridorCenterX(z);
     const nearStation = ALL_METRO_STATIONS.some((st) => Math.abs(z - st.z) < 76);
     for (const side of [-1, 1] as const) {
-      const w = 24 + rand() * 14;
-      const d = 26 + rand() * 13;
+      const w = 22 + rand() * 14;
+      const d = 24 + rand() * 14;
       const setback = nearStation ? 44 : 36;
       const x = cx + side * (setback + w * 0.45 + (rand() - 0.5) * 4);
       const bz = z + (rand() - 0.5) * 6;
 
-      if (!overlapsReserved(x, bz, w, d)) {
+      if (!overlapsReserved(x, bz, w, d) && !overlapsExisting(x, bz, w, d, 7)) {
         const nearHub = METRO_STATIONS.some((st) => Math.hypot(x - st.x, bz - st.z) < 380);
-        // 6x-7x skyscraper scale: 52-72 stories near hubs (182m-252m), 44-64 stories along avenues (154m-224m)
-        const stories = nearHub ? 52 + Math.floor(rand() * 21) : 44 + Math.floor(rand() * 21);
+        // Varied skyline heights: 48-70 stories near hubs (168m-245m), 38-62 stories along avenues
+        const stories = nearHub ? 48 + Math.floor(rand() * 23) : 38 + Math.floor(rand() * 25);
         const height = Math.round(stories * 3.5);
         const styleRoll = rand();
         const style: BuildingBox['style'] =
-          stories >= 60 && styleRoll < 0.48
+          stories >= 58 && styleRoll < 0.44
             ? 'glassTower'
             : styleRoll < 0.72
               ? 'commercial'
               : 'residential';
 
-        buildings.push({
+        const b: BuildingBox = {
           id: `dhaka-ave-${bIdx++}`,
           x: Math.round(x),
           z: Math.round(bz),
@@ -430,7 +480,7 @@ export function generateCityBuildings(): BuildingBox[] {
           style,
           paletteIndex: Math.floor(rand() * 5),
           hasWaterTank: style !== 'glassTower' && rand() < 0.65,
-          hasRoofHouse: rand() < 0.6,
+          hasRoofHouse: rand() < 0.62,
           hasShopfront: true,
           shopIndex: Math.floor(rand() * 6),
           unlockLevel: 0,
@@ -444,12 +494,31 @@ export function generateCityBuildings(): BuildingBox[] {
                   : bz < 2000
                     ? 'agargaon'
                     : 'bijoySarani',
-        });
+        };
+        buildings.push(b);
+        registerSpatial(b);
       }
     }
   }
 
-  // 5. Full 360° East–West & North–South Swingable Dhaka High-Rise & Skyscraper Blocks
+  // 5. Dense, Complete 360° Dhaka Neighborhood City Blocks (Single Source of Truth for Visuals + Physics!)
+  // Replaces all former ghost/shadow-only placeholders inside the 2.8km playable circle with real, solid,
+  // swing-anchorable & wall-runnable buildings — equally rich across West Shewrapara, Pirerbagh, Monipur,
+  // Kalyanpur, Kafrul, Ibrahimpur, Agargaon East & Tejgaon.
+  const classifyNeighborhood = (x: number, z: number): BuildingBox['neighborhood'] => {
+    const cx = getCorridorCenterX(z);
+    if (x < cx) {
+      if (z > 480) return 'kalyanpur';
+      if (x < -950) return 'monipur';
+      if (x < -420) return 'pirerbagh';
+      return 'westShewrapara';
+    }
+    if (z > 700) return 'tejgaon';
+    if (z < -1300) return 'mirpur10';
+    if (z < -450) return 'kazipara';
+    return 'ibrahimpur';
+  };
+
   const tryPlaceNeighborhoodBuilding = (
     x: number,
     z: number,
@@ -457,61 +526,99 @@ export function generateCityBuildings(): BuildingBox[] {
     d: number,
     stories: number,
     neighborhood: BuildingBox['neighborhood'],
-  ) => {
-    if (Math.hypot(x, z) > 2720) return;
-    if (overlapsReserved(x, z, w, d)) return;
-    for (let j = 0; j < buildings.length; j++) {
-      const o = buildings[j];
-      if (
-        Math.abs(x - o.x) < (w + o.width) * 0.5 + 10 &&
-        Math.abs(z - o.z) < (d + o.depth) * 0.5 + 10
-      ) {
-        return;
-      }
-    }
-    buildings.push({
+    pad = 9,
+  ): boolean => {
+    if (Math.hypot(x, z) > DHAKA_LEVEL0_RADIUS_M - 55) return false;
+    if (overlapsReserved(x, z, w, d)) return false;
+    if (overlapsExisting(x, z, w, d, pad)) return false;
+
+    const styleRoll = rand();
+    const style: BuildingBox['style'] =
+      stories >= 54 && styleRoll < 0.36
+        ? 'glassTower'
+        : styleRoll < 0.58
+          ? 'commercial'
+          : 'residential';
+
+    const b: BuildingBox = {
       id: `dhaka-360-${bIdx++}`,
       x: Math.round(x),
       z: Math.round(z),
       width: Math.round(w),
       depth: Math.round(d),
       height: Math.round(stories * 3.5),
-      style: stories >= 56 ? 'glassTower' : rand() < 0.4 ? 'commercial' : 'residential',
+      style,
       paletteIndex: Math.floor(rand() * 5),
-      hasWaterTank: rand() < 0.68,
-      hasRoofHouse: rand() < 0.58,
-      hasShopfront: rand() < 0.3,
+      hasWaterTank: style !== 'glassTower' && rand() < 0.68,
+      hasRoofHouse: rand() < 0.56,
+      hasShopfront: false,
       shopIndex: Math.floor(rand() * 6),
       unlockLevel: 0,
       neighborhood,
-    });
+    };
+    buildings.push(b);
+    registerSpatial(b);
+    return true;
   };
 
-  // West Shewrapara, Pirerbagh, Monipur & Kalyanpur dense skyscraper clusters (34-66 stories)
-  for (let i = 0; i < 130; i++) {
-    const angle = Math.PI * 0.55 + rand() * Math.PI * 0.9;
-    const radius = 125 + Math.sqrt(rand()) * 2250;
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    const w = 24 + rand() * 18;
-    const d = 24 + rand() * 18;
-    const stories = 34 + Math.floor(rand() * 32);
-    const nb: BuildingBox['neighborhood'] =
-      z > 480 ? 'kalyanpur' : x < -950 ? 'monipur' : x < -450 ? 'pirerbagh' : 'westShewrapara';
-    tryPlaceNeighborhoodBuilding(x, z, w, d, stories, nb);
+  // 5A. Inner & Mid-Ring Structured Dhaka City Blocks (guarantees dense, grounded blocks immediately
+  //     West of Shewrapara Metro Station — West Shewrapara, Pirerbagh, Monipur, Kalyanpur — and East!)
+  const innerStep = 86;
+  for (let gx = -1650; gx <= 1650; gx += innerStep) {
+    for (let gz = -1650; gz <= 1650; gz += innerStep) {
+      const dist = Math.hypot(gx, gz);
+      if (dist > 1680) continue;
+      // Leave occasional inner courtyard / lane breathing room (~12% open pockets) for natural Dhaka urban rhythm
+      if (rand() < 0.12) continue;
+
+      const x = gx + (rand() - 0.5) * 24;
+      const z = gz + (rand() - 0.5) * 24;
+      const cx = getCorridorCenterX(z);
+      const distFromAve = Math.abs(x - cx);
+      if (distFromAve < 74) continue; // Handled by Begum Rokeya Sarani avenue towers
+
+      // Organic footprint & height variation across each block (mix of mid-rise & tall high-rises)
+      const w = 19 + rand() * 19;
+      const d = 19 + rand() * 19;
+      const tallBias = dist < 900 ? 1.0 : 0.85;
+      const heightRoll = rand();
+      const stories =
+        heightRoll < 0.22
+          ? Math.floor((18 + rand() * 16) * tallBias) // 18-34 story mid-rise apartment blocks
+          : heightRoll < 0.72
+            ? Math.floor((34 + rand() * 20) * tallBias) // 34-54 story Dhaka high-rises
+            : Math.floor((52 + rand() * 18) * tallBias); // 52-70 story landmark towers
+
+      tryPlaceNeighborhoodBuilding(x, z, w, d, Math.max(14, stories), classifyNeighborhood(x, z), 9);
+    }
   }
 
-  // East of Begum Rokeya Sarani: Kafrul, Ibrahimpur, Agargaon East & Tejgaon mega-towers (36-68 stories)
-  for (let i = 0; i < 110; i++) {
-    const angle = -Math.PI * 0.45 + rand() * Math.PI * 0.9;
-    const radius = 125 + Math.sqrt(rand()) * 2250;
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    const w = 24 + rand() * 18;
-    const d = 24 + rand() * 18;
-    const stories = 36 + Math.floor(rand() * 33);
-    const nb: BuildingBox['neighborhood'] = z > 700 ? 'tejgaon' : 'ibrahimpur';
-    tryPlaceNeighborhoodBuilding(x, z, w, d, stories, nb);
+  // 5B. Outer Playable Ring Structured Fill (1.65 km -> 2.74 km across all 360° quadrants)
+  //     Ensures complete, solid, collidable cityscape all the way to the Level 0 boundary ring!
+  const outerStep = 148;
+  for (let gx = -2680; gx <= 2680; gx += outerStep) {
+    for (let gz = -2680; gz <= 2680; gz += outerStep) {
+      const dist = Math.hypot(gx, gz);
+      if (dist < 1560 || dist > DHAKA_LEVEL0_RADIUS_M - 70) continue;
+      if (rand() < 0.16) continue;
+
+      const x = gx + (rand() - 0.5) * 42;
+      const z = gz + (rand() - 0.5) * 42;
+      const cx = getCorridorCenterX(z);
+      if (Math.abs(x - cx) < 74) continue;
+
+      const w = 22 + rand() * 20;
+      const d = 22 + rand() * 20;
+      const heightRoll = rand();
+      const stories =
+        heightRoll < 0.3
+          ? 20 + Math.floor(rand() * 16)
+          : heightRoll < 0.8
+            ? 34 + Math.floor(rand() * 18)
+            : 48 + Math.floor(rand() * 16);
+
+      tryPlaceNeighborhoodBuilding(x, z, w, d, stories, classifyNeighborhood(x, z), 11);
+    }
   }
 
   cachedDhakaBuildings = buildings;
