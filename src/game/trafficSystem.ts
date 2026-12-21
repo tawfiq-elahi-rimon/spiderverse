@@ -13,6 +13,7 @@ interface MovingVehicle {
   baseSpeed: number;
   heroHoldTimer: number;
   heroBrakedThisFrame: boolean;
+  stopRewarded: boolean;
   length: number;
   width: number;
   height: number;
@@ -26,6 +27,7 @@ export interface DhakaTrafficSystem {
     vehicleId: string,
     decel: number,
     dt: number,
+    holdStopped?: boolean,
   ) => { stoppedNow: boolean; speed: number };
   setQuality: (quality: GraphicsQuality) => void;
   setLightingMood: (isNightOrSunset: boolean) => void;
@@ -60,7 +62,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   const busGeo = new THREE.BoxGeometry(2.55, 2.95, 10.4);
   const busMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.16 });
   const busMesh = new THREE.InstancedMesh(busGeo, busMat, MAX_BUSES);
-  const busColors = [0xd93829, 0x16804a, 0xe87a24, 0x2268a8, 0xc92a42, 0x0f766e];
+  const busColors = [0x1c75bc, 0xd93829, 0xe87a24, 0x16804a, 0x2268a8, 0xc92a42];
   for (let i = 0; i < MAX_BUSES; i++) {
     colorTmp.setHex(busColors[i % busColors.length]);
     busMesh.setColorAt(i, colorTmp);
@@ -190,7 +192,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   const initSpan = 960;
 
   const pushVehicle = (
-    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame'>,
+    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame' | 'stopRewarded'>,
   ) => {
     vehicles.push({
       ...v,
@@ -198,6 +200,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       baseSpeed: v.speed,
       heroHoldTimer: 0,
       heroBrakedThisFrame: false,
+      stopRewarded: false,
     });
   };
 
@@ -321,17 +324,21 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     vehicleId: string,
     decel: number,
     dt: number,
+    holdStopped = true,
   ): { stoppedNow: boolean; speed: number } => {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.id !== vehicleId) continue;
-      const prevSpeed = v.speed;
       v.heroBrakedThisFrame = true;
       v.speed = Math.max(0, v.speed - decel * dt);
-      if (v.speed <= 0.2) {
+      if (v.speed <= 0.25) {
         v.speed = 0;
-        v.heroHoldTimer = Math.max(v.heroHoldTimer, 3.5);
-        return { stoppedNow: prevSpeed > 0.2, speed: 0 };
+        if (holdStopped) {
+          v.heroHoldTimer = 3.0;
+        }
+        const stoppedNow = !v.stopRewarded;
+        v.stopRewarded = true;
+        return { stoppedNow, speed: 0 };
       }
       return { stoppedNow: false, speed: v.speed };
     }
@@ -395,11 +402,19 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
         continue;
       }
 
-      if (v.heroHoldTimer > 0) {
+      if (v.heroBrakedThisFrame) {
+        // Actively braced by player: stay stopped if at 0, otherwise creep down under braking
+        if (v.speed <= 0.05) {
+          v.speed = 0;
+        }
+      } else if (v.heroHoldTimer > 0) {
         v.heroHoldTimer = Math.max(0, v.heroHoldTimer - dt);
         v.speed = 0;
-      } else if (!v.heroBrakedThisFrame && v.speed < v.baseSpeed) {
+      } else if (v.speed < v.baseSpeed) {
         v.speed = Math.min(v.baseSpeed, v.speed + 7.5 * dt);
+        if (v.speed > v.baseSpeed * 0.45) {
+          v.stopRewarded = false;
+        }
       }
       v.heroBrakedThisFrame = false;
 

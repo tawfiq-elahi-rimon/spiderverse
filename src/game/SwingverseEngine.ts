@@ -7,6 +7,7 @@ import {
   SKY_PRESETS,
   createCustomCourse,
   generateCityBuildings,
+  getCorridorCenterX,
   getDhakaNeighborhoodName,
   loadBestTimes,
   saveBestTime,
@@ -347,8 +348,10 @@ export class SwingverseEngine {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Initialize Spider-Man on Shewrapara Rooftop Overlook facing Begum Rokeya Sarani & MRT Line 6
-    this.player = createInitialPlayerState(this.course.startPos, this.course.startYaw, this.unlockedRadiusM);
+    // Initialize Spider-Man on Shewrapara Rooftop Overlook (or optional ?spawn=station|train inspection view)
+    const initialSpawn = this.resolveInitialSpawn();
+    this.player = createInitialPlayerState(initialSpawn.pos, initialSpawn.yaw, this.unlockedRadiusM);
+    this.camPitch = initialSpawn.pitch;
     this.rebuildCourseBeacons();
     this.syncTitleCameraInstant();
     this.emitHud(true);
@@ -473,9 +476,15 @@ export class SwingverseEngine {
       this.audio.unlock();
       this.clearInputs();
       if (prevPhase === 'title') {
+        const spawnParam =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
+        if (spawnParam === 'station' || spawnParam === 'train') {
+          this.restartRun();
+          return;
+        }
         this.player.characterYaw = this.player.yaw;
       }
-      this.camPitch = 0.12;
+      this.camPitch = this.resolveInitialSpawn().pitch;
       this.syncCameraInstant();
     } else {
       this.clearInputs();
@@ -496,12 +505,38 @@ export class SwingverseEngine {
     this.restartRun();
   }
 
+  private resolveInitialSpawn(): { pos: { x: number; y: number; z: number }; yaw: number; pitch: number } {
+    const spawnParam =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
+    if (spawnParam === 'station') {
+      // Positioned cleanly south of Shewrapara open station looking straight into the concourse & arched canopy
+      const stZ = 78;
+      return {
+        pos: { x: getCorridorCenterX(stZ) + 1.2, y: 14.3, z: stZ },
+        yaw: Math.PI - 0.34,
+        pitch: -0.02,
+      };
+    }
+    if (spawnParam === 'train') {
+      // Positioned alongside the elevated viaduct looking straight toward the live 6-coach MRT-6 train & road below
+      const tr = this.cityVisuals.getTrainColliders()[0];
+      const baseZ = tr ? tr.z + tr.dir * 66 : 210;
+      return {
+        pos: { x: getCorridorCenterX(baseZ) + 11.5, y: 18.2, z: baseZ },
+        yaw: tr && tr.dir < 0 ? 0.34 : Math.PI - 0.34,
+        pitch: 0.14,
+      };
+    }
+    return { pos: this.course.startPos, yaw: this.course.startYaw, pitch: 0.12 };
+  }
+
   public restartRun(): void {
-    this.player = createInitialPlayerState(this.course.startPos, this.course.startYaw, this.unlockedRadiusM);
+    const spawn = this.resolveInitialSpawn();
+    this.player = createInitialPlayerState(spawn.pos, spawn.yaw, this.unlockedRadiusM);
     this.activeCheckpointIndex = 0;
     this.raceElapsedSec = 0;
     this.raceStarted = false;
-    this.camPitch = 0.12;
+    this.camPitch = spawn.pitch;
     this.actionBanner =
       this.course.checkpoints.length > 0
         ? this.course.name.toUpperCase()
@@ -880,6 +915,38 @@ export class SwingverseEngine {
   }
 
   private updateWebVisuals(): void {
+    // Heroic dual bracing web strands anchored from both wrists to the left & right viaduct parapet walls!
+    if (this.player.stoppingActive && this.player.stoppingTargetKind === 'train') {
+      this.spiderMan.leftHandTip.getWorldPosition(this._v1);
+      this.spiderMan.rightHandTip.getWorldPosition(this._v2);
+      const braceBehindZ = this.player.pos.z - Math.cos(this.player.characterYaw) * 10.5;
+      const corridorX = getCorridorCenterX(braceBehindZ);
+      const wallY = 15.65;
+      const strain = Math.max(0.25, this.player.stoppingIntensity);
+      const segs = 14;
+
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const vib = Math.sin(t * Math.PI * 5 + this.simTime * 36) * 0.09 * strain * Math.sin(t * Math.PI);
+        // Left wrist -> West viaduct parapet wall
+        this.webPosA[i * 3] = THREE.MathUtils.lerp(this._v1.x, corridorX - 5.65, t);
+        this.webPosA[i * 3 + 1] = THREE.MathUtils.lerp(this._v1.y, wallY, t) + vib;
+        this.webPosA[i * 3 + 2] = THREE.MathUtils.lerp(this._v1.z, braceBehindZ, t);
+
+        // Right wrist -> East viaduct parapet wall
+        this.webPosB[i * 3] = THREE.MathUtils.lerp(this._v2.x, corridorX + 5.65, t);
+        this.webPosB[i * 3 + 1] = THREE.MathUtils.lerp(this._v2.y, wallY, t) - vib;
+        this.webPosB[i * 3 + 2] = THREE.MathUtils.lerp(this._v2.z, braceBehindZ, t);
+      }
+      (this.webLineA.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.webLineB.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.webLineA.visible = true;
+      this.webLineB.visible = true;
+      this.webBeam.visible = false;
+      this.anchorRing.visible = false;
+      return;
+    }
+
     if (!this.player.swinging || !this.player.anchor) {
       this.webLineA.visible = false;
       this.webLineB.visible = false;
@@ -1116,7 +1183,7 @@ export class SwingverseEngine {
       swinging: this.player.swinging,
       diving: this.player.diving,
       inWater: this.player.inWater,
-      knockbackActive: this.player.knockbackTimer > 0,
+      knockbackActive: this.player.knockbackTimer > 0 || this.player.trainCarryTimer > 0,
       stoppingActive: this.player.stoppingActive,
       stoppingTargetKind: this.player.stoppingTargetKind,
       stoppingPrompt: this.stoppingPrompt,
@@ -1266,22 +1333,28 @@ export class SwingverseEngine {
           this.unlockedRadiusM,
           this.traffic.getActiveVehicleColliders(),
           this.cityVisuals.getTrainColliders(),
+          this.camPitch,
         );
 
-        // Apply Superhero Train / Vehicle Stopping Power deceleration & sparks!
+        // Apply Superhero Train / Vehicle Stopping Power deceleration, continuous hold-to-keep-stopped & sparks!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
           const res = this.cityVisuals.applyTrainBraking(
             events.brakingTargetId,
             events.brakingDecel,
             dt,
+            events.brakingHoldStopped,
           );
-          this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
-          if (Math.random() < 0.72) {
-            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 7);
+          if (res.speed > 0.25) {
+            this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
+            if (Math.random() < 0.78) {
+              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 3, 8);
+            }
+          } else {
+            this.stoppingPrompt = 'METRO HELD AT 0 KM/H — RELEASE LEFT CLICK TO RESUME';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(2);
-            this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 24, 16);
+            this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 26, 16);
             this.awardRewards(60, 50, 'METRO STOPPED! +50 COINS');
             this.stoppingPrompt = 'METRO STOPPED! +50 COINS';
           }
@@ -1290,10 +1363,15 @@ export class SwingverseEngine {
             events.brakingTargetId,
             events.brakingDecel,
             dt,
+            events.brakingHoldStopped,
           );
-          this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING VEHICLE!';
-          if (Math.random() < 0.55) {
-            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 5);
+          if (res.speed > 0.25) {
+            this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING VEHICLE!';
+            if (Math.random() < 0.58) {
+              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 5);
+            }
+          } else {
+            this.stoppingPrompt = 'VEHICLE HELD — RELEASE LEFT CLICK TO RESUME';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(1);
@@ -1309,6 +1387,15 @@ export class SwingverseEngine {
           this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING!';
         } else {
           this.stoppingPrompt = null;
+        }
+
+        if (events.trainCarryHit) {
+          this.audio.playLanding(28);
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z, 18, 14);
+          this.actionBanner = 'METRO TRAIN COLLISION! HOLD LEFT CLICK NEXT TIME';
+          this.actionBannerTimer = 2.2;
+        } else if (events.trainCarryActive && Math.random() < 0.72) {
+          this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.6, this.player.pos.z, 2, 9);
         }
 
         if (events.swingStarted && this.player.anchor) {

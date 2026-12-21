@@ -86,6 +86,10 @@ export interface BuildingBox {
   width: number;
   depth: number;
   height: number;
+  /** Optional bottom elevation (defaults to 0) for hollow elevated structures like Metro station canopies & concourses. */
+  baseY?: number;
+  /** Optional Y-axis rotation in radians for corridor-aligned Metro station colliders. */
+  rotY?: number;
   style: 'residential' | 'commercial' | 'glassTower' | 'metroStation' | 'metroPier';
   paletteIndex: number;
   hasWaterTank: boolean;
@@ -195,6 +199,12 @@ export interface PlayerSimState {
   steerBank: number;
   knockbackTimer: number;
   knockbackStrength: number;
+  /** Remaining duration (s) of Stage 1 pinned/carried-on-bumper state after an unblocked Metro train hit. */
+  trainCarryTimer: number;
+  /** Active Metro train ID carrying the hero on its front bumper during Stage 1 impact. */
+  trainCarryId: string | null;
+  /** Side deflection direction (-1 left / +1 right) for Stage 2 launch off the train bumper. */
+  trainCarrySide: -1 | 1;
   anchor: SwingAnchor | null;
   candidateAnchor: SwingAnchor | null;
   coyoteTimer: number;

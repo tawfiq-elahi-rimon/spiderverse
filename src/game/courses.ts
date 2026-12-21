@@ -320,34 +320,61 @@ export function generateCityBuildings(): BuildingBox[] {
     neighborhood: 'shewrapara',
   });
 
-  // 2. Elevated MRT-6 Stations (authentic overpass elevation ~24.5m below the towering skyscrapers)
+  // 2. Hollow, Walkable Open MRT-6 Stations (corridor-aligned platforms, concourse, outer walls & overhead canopy)
+  //    Leaves the twin track corridor, raised passenger platforms, and North/South portals 100% open & walkable!
   for (const st of ALL_METRO_STATIONS) {
     if (st.unlockLevel > 10) continue;
-    buildings.push({
-      id: `station-${st.id}`,
-      x: st.x,
-      z: st.z,
-      width: 22,
-      depth: 108,
-      height: st.roofY,
-      style: 'metroStation',
-      paletteIndex: 5,
-      hasWaterTank: false,
-      hasRoofHouse: false,
-      hasShopfront: false,
-      shopIndex: 0,
-      unlockLevel: st.unlockLevel,
-      neighborhood:
-        st.id === 'mirpur-10'
-          ? 'mirpur10'
-          : st.id === 'kazipara'
-            ? 'kazipara'
-            : st.id === 'agargaon'
-              ? 'agargaon'
-              : st.id === 'bijoy-sarani'
-                ? 'bijoySarani'
-                : 'shewrapara',
-    });
+    const neighborhood: BuildingBox['neighborhood'] =
+      st.id === 'mirpur-10'
+        ? 'mirpur10'
+        : st.id === 'kazipara'
+          ? 'kazipara'
+          : st.id === 'agargaon'
+            ? 'agargaon'
+            : st.id === 'bijoy-sarani'
+              ? 'bijoySarani'
+              : 'shewrapara';
+    const cosY = Math.cos(st.corridorYaw);
+    const sinY = Math.sin(st.corridorYaw);
+    const addStationPart = (
+      suffix: string,
+      localX: number,
+      localZ: number,
+      width: number,
+      depth: number,
+      baseY: number,
+      height: number,
+    ) => {
+      buildings.push({
+        id: `station-${st.id}-${suffix}`,
+        x: st.x + localX * cosY + localZ * sinY,
+        z: st.z - localX * sinY + localZ * cosY,
+        width,
+        depth,
+        baseY,
+        height,
+        rotY: st.corridorYaw,
+        style: 'metroStation',
+        paletteIndex: 5,
+        hasWaterTank: false,
+        hasRoofHouse: false,
+        hasShopfront: false,
+        shopIndex: 0,
+        unlockLevel: st.unlockLevel,
+        neighborhood,
+      });
+    };
+
+    // Walkable lower terracotta concourse deck (y = 9.4m, generous 4.2m headroom under platform deck)
+    addStationPart('concourse', 0, 0, 21.6, 102, 8.2, 9.4);
+    // Raised West & East concrete passenger platforms (y = 15.15m, clean 0.95m step-up from 14.2m tracks!)
+    addStationPart('platform-w', -7.75, 0, 5.5, 104, 13.6, 15.15);
+    addStationPart('platform-e', 7.75, 0, 5.5, 104, 13.6, 15.15);
+    // Separate West & East outer side walls (North & South ends remain completely open!)
+    addStationPart('wall-w', -10.95, 0, 0.85, 104, 14.2, 19.6);
+    addStationPart('wall-e', 10.95, 0, 0.85, 104, 14.2, 19.6);
+    // Overhead arched white canopy roof (y = 22.0..24.6m -> 7.8m open track headroom + landable & swingable roof!)
+    addStationPart('roof', 0, 0, 24.8, 110, 22.0, 24.6);
   }
 
   // 3. Elevated MRT-6 Concrete Flared Median Piers (every 60m along the corridor, swing-anchorable!)

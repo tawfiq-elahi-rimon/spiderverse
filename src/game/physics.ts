@@ -62,9 +62,12 @@ export interface StepEvents {
   vehicleHitStrength: number;
   trainHit: boolean;
   trainHitStrength: number;
+  trainCarryHit: boolean;
+  trainCarryActive: boolean;
   brakingTargetKind: 'none' | 'train' | 'vehicle';
   brakingTargetId: string | null;
   brakingDecel: number;
+  brakingHoldStopped: boolean;
   canBraceTargetKind: 'none' | 'train' | 'vehicle';
 }
 
@@ -95,6 +98,9 @@ export function createInitialPlayerState(
     steerBank: 0,
     knockbackTimer: 0,
     knockbackStrength: 0,
+    trainCarryTimer: 0,
+    trainCarryId: null,
+    trainCarrySide: 1,
     anchor: null,
     candidateAnchor: null,
     coyoteTimer: PHYSICS.coyoteDuration,
@@ -139,8 +145,9 @@ function dampAngle(current: number, target: number, rate: number, dt: number): n
 }
 
 /**
- * Find the best web-swing anchor point on a nearby 60–70 story Dhaka skyscraper facade,
- * elevated MRT Line 6 station, or viaduct pier within the player's forward cone.
+ * Find the best web-swing / web-zip anchor point on nearby 60–70 story Dhaka skyscrapers,
+ * elevated MRT Line 6 viaduct parapet edges, overhead catenary gantries, arched station roofs,
+ * or flared support piers within the player's forward cone.
  */
 export function findBestSwingAnchor(
   pos: Vec3,
@@ -148,54 +155,45 @@ export function findBestSwingAnchor(
   yaw: number,
   buildings: BuildingBox[],
   steerBias = 0, // -1 left, +1 right
+  lookPitch = 0, // negative = looking upward toward sky/viaduct
 ): SwingAnchor | null {
   const fwd = computeForwardDir(yaw);
   const right = computeRightDir(yaw);
+  const lowAltitude = pos.y < 5.5;
+  const lookingUp = lookPitch < -0.14;
+  const minClearanceAboveHero = lowAltitude ? 14.0 : 7.5;
 
   let bestScore = -Infinity;
   let bestAnchor: SwingAnchor | null = null;
 
-  for (let i = 0; i < buildings.length; i++) {
-    const b = buildings[i];
-    const halfW = b.width * 0.5;
-    const halfD = b.depth * 0.5;
-
-    const clampedX = Math.max(b.x - halfW, Math.min(pos.x, b.x + halfW));
-    const clampedZ = Math.max(b.z - halfD, Math.min(pos.z, b.z + halfD));
-
-    // Works smoothly from Y=0 street level all the way up to 240m skyscrapers!
-    const idealAnchorY = Math.max(pos.y + 24, Math.min(b.height, pos.y + 68));
-    const anchorY =
-      b.style === 'metroPier' || b.style === 'metroStation'
-        ? Math.max(b.height, 16)
-        : Math.min(b.height, Math.max(pos.y + 20, idealAnchorY));
-
-    // Require meaningful elevation above the hero for a real pendulum arc
-    if (anchorY < pos.y + 7.5) continue;
-
-    const dx = clampedX - pos.x;
-    const dy = anchorY - pos.y;
-    const dz = clampedZ - pos.z;
+  const evaluateCandidate = (
+    ax: number,
+    ay: number,
+    az: number,
+    buildingId: string,
+    extraBonus: number,
+    maxRopeLen = 132,
+  ) => {
+    if (ay < pos.y + minClearanceAboveHero) return;
+    const dx = ax - pos.x;
+    const dy = ay - pos.y;
+    const dz = az - pos.z;
     const dist = Math.hypot(dx, dy, dz);
-
-    if (dist < PHYSICS.swingMinRange || dist > PHYSICS.swingMaxRange) continue;
+    if (dist < PHYSICS.swingMinRange || dist > PHYSICS.swingMaxRange) return;
 
     const horizDist = Math.hypot(dx, dz);
-    if (horizDist < 4) continue;
+    if (horizDist < 3.5) return;
 
     const dirX = dx / horizDist;
     const dirZ = dz / horizDist;
     const forwardDot = dirX * fwd.x + dirZ * fwd.z;
-
-    if (forwardDot < 0.12) continue;
+    if (forwardDot < 0.12) return;
 
     const sideDot = dirX * right.x + dirZ * right.z;
-    const idealDist = 66;
+    const idealDist = lowAltitude ? 44 : 66;
     const distScore = 1 - Math.abs(dist - idealDist) / PHYSICS.swingMaxRange;
-    const heightAdvantage = Math.min(1, (anchorY - pos.y) / 55);
+    const heightAdvantage = Math.min(1, (ay - pos.y) / 52);
     const steerBonus = steerBias !== 0 ? sideDot * steerBias * 0.55 : 0;
-
-    const metroBonus = b.style === 'metroStation' ? 0.25 : b.style === 'metroPier' ? 0.14 : 0;
 
     const velHoriz = horizontalSpeed(vel);
     let velBonus = 0;
@@ -204,35 +202,95 @@ export function findBestSwingAnchor(
     }
 
     const score =
-      forwardDot * 2.15 + distScore * 1.4 + heightAdvantage * 0.9 + steerBonus + velBonus + metroBonus;
+      forwardDot * 2.15 + distScore * 1.4 + heightAdvantage * 0.9 + steerBonus + velBonus + extraBonus;
     if (score > bestScore) {
       bestScore = score;
       bestAnchor = {
-        point: { x: clampedX, y: anchorY, z: clampedZ },
-        buildingId: b.id,
-        length: Math.max(18, Math.min(132, dist * 0.92)),
+        point: { x: ax, y: ay, z: az },
+        buildingId,
+        length: Math.max(14, Math.min(maxRopeLen, dist * 0.9)),
         side: sideDot >= 0 ? 1 : -1,
       };
     }
+  };
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    // Skip lower hollow station sub-colliders (platforms/concourse/walls); anchor to the elevated arched roof!
+    if (b.style === 'metroStation' && (b.baseY ?? 0) < 18) continue;
+
+    const halfW = b.width * 0.5;
+    const halfD = b.depth * 0.5;
+
+    let clampedX: number;
+    let clampedZ: number;
+    if (b.rotY) {
+      const cosY = Math.cos(b.rotY);
+      const sinY = Math.sin(b.rotY);
+      const relX = pos.x - b.x;
+      const relZ = pos.z - b.z;
+      const lx = Math.max(-halfW, Math.min(halfW, relX * cosY - relZ * sinY));
+      const lz = Math.max(-halfD, Math.min(halfD, relX * sinY + relZ * cosY));
+      clampedX = b.x + lx * cosY + lz * sinY;
+      clampedZ = b.z - lx * sinY + lz * cosY;
+    } else {
+      clampedX = Math.max(b.x - halfW, Math.min(pos.x, b.x + halfW));
+      clampedZ = Math.max(b.z - halfD, Math.min(pos.z, b.z + halfD));
+    }
+
+    const idealAnchorY = Math.max(pos.y + 24, Math.min(b.height, pos.y + 68));
+    const anchorY =
+      b.style === 'metroPier'
+        ? Math.max(b.height, 15.8)
+        : b.style === 'metroStation'
+          ? Math.max(b.height, 24.4)
+          : Math.min(b.height, Math.max(pos.y + 20, idealAnchorY));
+
+    const metroBonus =
+      b.style === 'metroStation'
+        ? lookingUp && pos.y < 18
+          ? 0.95
+          : 0.35
+        : b.style === 'metroPier'
+          ? pos.y < 12.5
+            ? 0.45
+            : 0.14
+          : 0;
+
+    evaluateCandidate(clampedX, anchorY, clampedZ, b.id, metroBonus);
   }
 
-  // Fallback anchor directly onto the elevated MRT Line 6 viaduct girder when swinging low along Begum Rokeya Sarani
-  if (!bestAnchor && pos.y < 14 && pos.z >= -8800 && pos.z <= 6800) {
-    const aheadZ = pos.z + fwd.z * 32;
-    const viaductX = getCorridorCenterX(aheadZ);
-    const dx = viaductX - pos.x;
-    const dz = aheadZ - pos.z;
-    const horizDist = Math.hypot(dx, dz);
-    if (horizDist < 85) {
-      const anchorY = 16.5;
-      const dist = Math.hypot(dx, anchorY - pos.y, dz);
-      if (dist >= PHYSICS.swingMinRange && dist <= PHYSICS.swingMaxRange) {
-        bestAnchor = {
-          point: { x: viaductX, y: anchorY, z: aheadZ },
-          buildingId: 'mrt-viaduct-girder',
-          length: Math.max(14, Math.min(68, dist * 0.92)),
-          side: dx * right.x + dz * right.z >= 0 ? 1 : -1,
-        };
+  // First-class elevated MRT-6 viaduct parapet edges & overhead steel catenary gantries
+  // along Begum Rokeya Sarani (available at street level and low-to-mid flight!)
+  if (pos.y < 26 && pos.z >= -8800 && pos.z <= 6800) {
+    const corridorXHere = getCorridorCenterX(pos.z);
+    const distToCorridor = Math.abs(pos.x - corridorXHere);
+    if (distToCorridor < 64) {
+      const sampleSteps = [22, 42];
+      for (let s = 0; s < sampleSteps.length; s++) {
+        const aheadZ = pos.z + fwd.z * sampleSteps[s];
+        const viaductX = getCorridorCenterX(aheadZ);
+        const nearEdgeSide = pos.x < viaductX ? -1 : 1;
+
+        // 1. Viaduct parapet bridge edge (ideal for street-to-viaduct vaulting & swinging!)
+        const edgeX = viaductX + nearEdgeSide * 5.7;
+        const streetToViaductBonus =
+          pos.y < 12.5 && distToCorridor < 36
+            ? lookingUp
+              ? 1.45
+              : 0.55
+            : 0.18;
+        evaluateCandidate(edgeX, 15.9, aheadZ, 'mrt-viaduct-edge', streetToViaductBonus, 58);
+
+        // 2. Overhead steel catenary gantry crossbeam (20.6m — great high swing & zip anchor!)
+        const gantryX = viaductX + nearEdgeSide * 2.8;
+        const gantryBonus =
+          pos.y < 16.0 && distToCorridor < 36
+            ? lookingUp
+              ? 1.25
+              : 0.48
+            : 0.25;
+        evaluateCandidate(gantryX, 20.6, aheadZ, 'mrt-gantry-portal', gantryBonus, 66);
       }
     }
   }
@@ -276,6 +334,7 @@ export function stepPlayerSimulation(
   unlockedRadiusM = DHAKA_LEVEL0_RADIUS_M,
   vehicles: VehicleCollider[] = [],
   trains: TrainCollider[] = [],
+  lookPitch = 0,
 ): StepEvents {
   const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
   const events: StepEvents = {
@@ -293,9 +352,12 @@ export function stepPlayerSimulation(
     vehicleHitStrength: 0,
     trainHit: false,
     trainHitStrength: 0,
+    trainCarryHit: false,
+    trainCarryActive: false,
     brakingTargetKind: 'none',
     brakingTargetId: null,
     brakingDecel: 0,
+    brakingHoldStopped: false,
     canBraceTargetKind: 'none',
   };
 
@@ -346,19 +408,28 @@ export function stepPlayerSimulation(
 
   // Update candidate anchor for HUD aiming indicator when not swinging
   if (!state.swinging) {
-    state.candidateAnchor = findBestSwingAnchor(state.pos, state.vel, state.yaw, buildings, moveSide);
+    state.candidateAnchor = findBestSwingAnchor(
+      state.pos,
+      state.vel,
+      state.yaw,
+      buildings,
+      moveSide,
+      lookPitch,
+    );
   } else {
     state.candidateAnchor = null;
   }
 
   const inKnockback = state.knockbackTimer > 0;
+  const inTrainCarry = state.trainCarryTimer > 0;
 
   // Begin Web Swing on E press (or hold in air / escape from water!)
   if (
     !inKnockback &&
+    !inTrainCarry &&
     (input.swingJustPressed || (input.swingHeld && !state.swinging && !state.grounded && (state.airTime > 0.08 || state.inWater)))
   ) {
-    let anchor = findBestSwingAnchor(state.pos, state.vel, state.yaw, buildings, moveSide);
+    let anchor = findBestSwingAnchor(state.pos, state.vel, state.yaw, buildings, moveSide, lookPitch);
     // Allow reliable web-escape out of Agargaon Lake if player presses E in water
     if (!anchor && state.inWater && input.swingJustPressed) {
       anchor = {
@@ -374,6 +445,7 @@ export function stepPlayerSimulation(
     }
     if (anchor) {
       const wasInWater = state.inWater;
+      const wasLowOrGrounded = state.grounded || state.pos.y < 5.5;
       state.swinging = true;
       state.inWater = false;
       state.diving = false;
@@ -394,10 +466,24 @@ export function stepPlayerSimulation(
       }
 
       const hSpeed = horizontalSpeed(state.vel);
-      if (hSpeed < 20) {
+      if (wasLowOrGrounded) {
+        // Snappy ground-to-air upward launch + slightly taut initial rope so pendulum lifts cleanly off asphalt!
+        const distToAnchor = Math.hypot(
+          anchor.point.x - state.pos.x,
+          anchor.point.y - state.pos.y,
+          anchor.point.z - state.pos.z,
+        );
+        anchor.length = Math.max(13.5, Math.min(anchor.length, distToAnchor * 0.78, distToAnchor - 4.2));
+        state.pos.y += 0.35;
+        state.vel.y = Math.max(state.vel.y, 16.8);
+        const targetLaunchH = Math.max(hSpeed + 12, 23);
+        state.vel.x = fwd.x * targetLaunchH;
+        state.vel.z = fwd.z * targetLaunchH;
+        state.squashY = 1.18;
+      } else if (hSpeed < 20) {
         state.vel.x += fwd.x * 14;
         state.vel.z += fwd.z * 14;
-        state.vel.y = Math.max(state.vel.y, 5.5);
+        state.vel.y = Math.max(state.vel.y, 7.5);
       }
     }
   }
@@ -429,10 +515,16 @@ export function stepPlayerSimulation(
 
   // Diving [Q] when airborne & not swinging / not in water / not knocked back
   state.diving =
-    !state.grounded && !state.swinging && !state.wallClimbing && !state.inWater && !inKnockback && input.diveHeld;
+    !state.grounded &&
+    !state.swinging &&
+    !state.wallClimbing &&
+    !state.inWater &&
+    !inKnockback &&
+    !inTrainCarry &&
+    input.diveHeld;
   state.sprinting = input.sprint && !input.walk;
 
-  // Ground / Coyote / Jump / Water Launch / Air Zip handling
+  // Ground / Coyote / Jump / Water Launch / Air Zip & Viaduct Vault handling
   if (state.grounded) {
     state.coyoteTimer = PHYSICS.coyoteDuration;
     state.airTime = 0;
@@ -441,7 +533,16 @@ export function stepPlayerSimulation(
     state.airTime += dt;
   }
 
-  if (state.jumpBufferTimer > 0 && !state.swinging && !inKnockback) {
+  const isViaductTarget = (a: SwingAnchor | null): boolean =>
+    Boolean(
+      a &&
+        (a.buildingId.startsWith('mrt-viaduct') ||
+          a.buildingId.startsWith('mrt-gantry') ||
+          a.buildingId.startsWith('mrt-pier') ||
+          a.buildingId.startsWith('station-')),
+    );
+
+  if (state.jumpBufferTimer > 0 && !state.swinging && !inKnockback && !inTrainCarry) {
     if (state.inWater) {
       // Crisp superhero water launch straight out of Agargaon Lake!
       state.inWater = false;
@@ -453,6 +554,30 @@ export function stepPlayerSimulation(
       state.squashY = 1.2;
       events.jumped = true;
       events.waterSplash = true;
+    } else if (
+      state.coyoteTimer > 0 &&
+      lookPitch < -0.14 &&
+      state.pos.y < 13.5 &&
+      isViaductTarget(state.candidateAnchor) &&
+      state.candidateAnchor
+    ) {
+      // Street-to-Viaduct Web-Zip Vault: launch directly up & over the MRT-6 parapet onto the 14.2m viaduct deck!
+      const ap = state.candidateAnchor.point;
+      const toX = ap.x - state.pos.x;
+      const toZ = ap.z - state.pos.z;
+      const toLen = Math.max(1, Math.hypot(toX, toZ));
+      state.grounded = false;
+      state.coyoteTimer = 0;
+      state.jumpBufferTimer = 0;
+      state.zipCooldown = PHYSICS.airZipCooldown;
+      const vaultSpeed = Math.min(36, Math.max(20, toLen * 0.95));
+      state.vel.x = (toX / toLen) * vaultSpeed;
+      state.vel.z = (toZ / toLen) * vaultSpeed;
+      state.vel.y = Math.max(24.5, Math.sqrt(Math.max(1, 2 * PHYSICS.gravity * (17.5 - state.pos.y))));
+      state.trickTimer = 0.5;
+      state.squashY = 1.22;
+      state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.18);
+      events.zipped = true;
     } else if (state.coyoteTimer > 0) {
       state.grounded = false;
       state.coyoteTimer = 0;
@@ -477,13 +602,26 @@ export function stepPlayerSimulation(
       state.jumpBufferTimer = 0;
       state.zipCooldown = PHYSICS.airZipCooldown;
       state.diving = false;
-      const zipX = wishMag > 0.1 ? wishX : fwd.x;
-      const zipZ = wishMag > 0.1 ? wishZ : fwd.z;
-      const currentH = horizontalSpeed(state.vel);
-      const targetSpeed = Math.max(currentH + 8, PHYSICS.airZipSpeed);
-      state.vel.x = zipX * targetSpeed;
-      state.vel.z = zipZ * targetSpeed;
-      state.vel.y = Math.max(state.vel.y * 0.45, 0) + PHYSICS.airZipUpBoost;
+      if (state.pos.y < 14.5 && isViaductTarget(state.candidateAnchor) && state.candidateAnchor) {
+        // Mid-air Web-Zip straight onto the elevated MRT-6 viaduct or station platform!
+        const ap = state.candidateAnchor.point;
+        const toX = ap.x - state.pos.x;
+        const toZ = ap.z - state.pos.z;
+        const toLen = Math.max(1, Math.hypot(toX, toZ));
+        const zipSpd = Math.min(42, Math.max(24, toLen * 1.1));
+        state.vel.x = (toX / toLen) * zipSpd;
+        state.vel.z = (toZ / toLen) * zipSpd;
+        state.vel.y = Math.max(18.5, Math.sqrt(Math.max(1, 2 * PHYSICS.gravity * Math.max(4, 17.2 - state.pos.y))));
+      } else {
+        const zipX = wishMag > 0.1 ? wishX : fwd.x;
+        const zipZ = wishMag > 0.1 ? wishZ : fwd.z;
+        const currentH = horizontalSpeed(state.vel);
+        const targetSpeed = Math.max(currentH + 8, PHYSICS.airZipSpeed);
+        state.vel.x = zipX * targetSpeed;
+        state.vel.z = zipZ * targetSpeed;
+        const lowBoost = state.pos.y < 6.0 ? 16.5 : PHYSICS.airZipUpBoost;
+        state.vel.y = Math.max(state.vel.y * 0.45, 0) + lowBoost;
+      }
       state.trickTimer = 0.45;
       state.squashY = 1.15;
       state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.16);
@@ -492,7 +630,48 @@ export function stepPlayerSimulation(
   }
 
   // Apply forces per movement mode
-  if (inKnockback) {
+  if (inTrainCarry) {
+    // Stage 1 Unblocked Metro Train Impact: pinned strictly outside the front nose bumper for 1.0–1.5s,
+    // then Stage 2 launches hero realistically upward & off to the side!
+    const tr = trains.find((t) => t.id === state.trainCarryId) ?? null;
+    if (tr && tr.speed > 2.0) {
+      state.trainCarryTimer = Math.max(0, state.trainCarryTimer - dt);
+      const frontNoseZ = tr.z + tr.dir * tr.halfL;
+      const noseClear = PHYSICS.playerRadius + 0.42;
+      state.pos.z = frontNoseZ + tr.dir * noseClear;
+      state.pos.x = tr.x + state.trainCarrySide * Math.min(0.55, tr.halfW * 0.3);
+      state.pos.y = Math.max(14.65, tr.y + 0.42);
+      state.vel.x = tr.vx;
+      state.vel.y = 0;
+      state.vel.z = tr.vz;
+      state.grounded = false;
+      state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+      state.cameraTrauma = Math.max(state.cameraTrauma, 0.36);
+      events.trainCarryActive = true;
+
+      if (state.trainCarryTimer <= 0) {
+        // Stage 2 Launch: clear upward + sideways knockback arc off the front nose!
+        const side = state.trainCarrySide;
+        state.vel.x = side * 16.5 + tr.vx * 0.45;
+        state.vel.z = tr.dir * Math.max(15, tr.speed * 0.56);
+        state.vel.y = 16.8;
+        state.pos.x = tr.x + side * (tr.halfW + PHYSICS.playerRadius + 0.65);
+        state.pos.z = frontNoseZ + tr.dir * (PHYSICS.playerRadius + 1.45);
+        state.pos.y = 15.25;
+        state.trainCarryId = null;
+        state.knockbackTimer = 0.72;
+        state.knockbackStrength = 0.9;
+        state.characterYaw = Math.atan2(-state.vel.x, -state.vel.z);
+        state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.62);
+        state.squashY = 0.72;
+        events.trainHit = true;
+        events.trainHitStrength = 0.92;
+      }
+    } else {
+      state.trainCarryTimer = 0;
+      state.trainCarryId = null;
+    }
+  } else if (inKnockback) {
     // Realistic brief knockback tumble arc with gravity + air friction
     state.vel.y -= PHYSICS.gravity * dt;
     const damp = Math.exp(-1.8 * dt);
@@ -709,7 +888,7 @@ export function stepPlayerSimulation(
     }
   }
 
-  // Resolve Dhaka building / MRT station / MRT pier AABB collisions
+  // Resolve Dhaka building / hollow rotated MRT station / MRT pier AABB collisions
   const wasGrounded = state.grounded;
   let landedThisStep = false;
   let touchingWall = false;
@@ -717,14 +896,43 @@ export function stepPlayerSimulation(
 
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
-    const minX = b.x - b.width * 0.5 - r;
-    const maxX = b.x + b.width * 0.5 + r;
-    const minZ = b.z - b.depth * 0.5 - r;
-    const maxZ = b.z + b.depth * 0.5 + r;
+    const baseY = b.baseY ?? 0;
+    // Skip elevated hollow colliders (e.g., station canopy roof or concourse) when hero is cleanly underneath!
+    if (state.pos.y + PHYSICS.playerHeight <= baseY + 0.05) continue;
+    // Skip when cleanly above the rooftop
+    if (state.pos.y > b.height + 0.85) continue;
 
-    if (state.pos.x > minX && state.pos.x < maxX && state.pos.z > minZ && state.pos.z < maxZ) {
-      // Exact rooftop landing (y === b.height flush!)
-      if (state.pos.y >= b.height - 2.8 && state.pos.y <= b.height + 0.8 && state.vel.y <= 2.2) {
+    const halfW = b.width * 0.5 + r;
+    const halfD = b.depth * 0.5 + r;
+    const hasRot = Boolean(b.rotY);
+    const cosY = hasRot ? Math.cos(b.rotY!) : 1;
+    const sinY = hasRot ? Math.sin(b.rotY!) : 0;
+
+    const relX = state.pos.x - b.x;
+    const relZ = state.pos.z - b.z;
+    const lx = hasRot ? relX * cosY - relZ * sinY : relX;
+    const lz = hasRot ? relX * sinY + relZ * cosY : relZ;
+
+    if (lx > -halfW && lx < halfW && lz > -halfD && lz < halfD) {
+      // Underside ceiling clamp when jumping up into an elevated slab (station canopy/concourse)
+      if (baseY > 0 && state.pos.y < baseY && state.pos.y + PHYSICS.playerHeight > baseY + 0.05 && state.vel.y > 0) {
+        state.pos.y = baseY - PHYSICS.playerHeight;
+        state.vel.y = 0;
+        continue;
+      }
+
+      // Smooth step-up onto raised station passenger platforms (0.95m above tracks) + exact rooftop landing
+      const isPlatformStepUp =
+        b.style === 'metroStation' &&
+        baseY > 0 &&
+        state.pos.y >= baseY - 0.5 &&
+        state.pos.y >= b.height - 1.35 &&
+        state.pos.y <= b.height + 0.8 &&
+        state.vel.y <= 3.5;
+      const isRoofLanding =
+        state.pos.y >= b.height - 2.8 && state.pos.y <= b.height + 0.8 && state.vel.y <= 2.2;
+
+      if (isPlatformStepUp || isRoofLanding) {
         const impact = Math.abs(state.vel.y);
         state.pos.y = b.height;
         state.vel.y = 0;
@@ -740,29 +948,36 @@ export function stepPlayerSimulation(
         continue;
       }
 
-      // Building side push-out + vertical/horizontal wall-run engagement
-      if (state.pos.y < b.height - 1.2) {
-        const penLeft = state.pos.x - minX;
-        const penRight = maxX - state.pos.x;
-        const penFront = state.pos.z - minZ;
-        const penBack = maxZ - state.pos.z;
+      // Building side push-out + vertical/horizontal wall-run engagement (including MRT-6 flared piers!)
+      if (state.pos.y < b.height - 1.2 && state.pos.y + PHYSICS.playerHeight > baseY + 0.2) {
+        const penLeft = lx - -halfW;
+        const penRight = halfW - lx;
+        const penFront = lz - -halfD;
+        const penBack = halfD - lz;
         const minPen = Math.min(penLeft, penRight, penFront, penBack);
 
-        let nx = 0;
-        let nz = 0;
+        let newLx = lx;
+        let newLz = lz;
+        let lnx = 0;
+        let lnz = 0;
         if (minPen === penLeft) {
-          state.pos.x = minX;
-          nx = -1;
+          newLx = -halfW;
+          lnx = -1;
         } else if (minPen === penRight) {
-          state.pos.x = maxX;
-          nx = 1;
+          newLx = halfW;
+          lnx = 1;
         } else if (minPen === penFront) {
-          state.pos.z = minZ;
-          nz = -1;
+          newLz = -halfD;
+          lnz = -1;
         } else {
-          state.pos.z = maxZ;
-          nz = 1;
+          newLz = halfD;
+          lnz = 1;
         }
+
+        const nx = hasRot ? lnx * cosY + lnz * sinY : lnx;
+        const nz = hasRot ? -lnx * sinY + lnz * cosY : lnz;
+        state.pos.x = b.x + (hasRot ? newLx * cosY + newLz * sinY : newLx);
+        state.pos.z = b.z + (hasRot ? -newLx * sinY + newLz * cosY : newLz);
 
         const intoWall = state.vel.x * nx + state.vel.z * nz;
         if (intoWall < 0) {
@@ -777,7 +992,7 @@ export function stepPlayerSimulation(
         const canWallRun =
           !state.swinging &&
           !inKnockback &&
-          b.style !== 'metroPier' &&
+          !inTrainCarry &&
           state.pos.y < b.height - 1.5 &&
           wishMag > 0.25 &&
           (wishIntoWall < -0.25 || (!state.grounded && wishTangent > 0.45 && state.pos.y > 2.2));
@@ -789,13 +1004,17 @@ export function stepPlayerSimulation(
           state.diving = false;
           state.wallNormal = { x: nx, y: 0, z: nz };
           state.wallRunMode =
-            wishTangent > 0.55 && wishIntoWall > -0.65 ? 'horizontal' : 'vertical';
+            b.style === 'metroPier'
+              ? 'vertical'
+              : wishTangent > 0.55 && wishIntoWall > -0.65
+                ? 'horizontal'
+                : 'vertical';
         }
       }
     }
   }
 
-  // Mantle onto rooftop smoothly if wall-running past the top edge
+  // Mantle onto rooftop / viaduct deck smoothly if wall-running past the top edge
   if (state.wallClimbing && !touchingWall) {
     state.wallClimbing = false;
     state.wallRunMode = 'none';
@@ -805,7 +1024,7 @@ export function stepPlayerSimulation(
   }
 
   // Water Entry Detection (Agargaon / Taltola Lake) + Ground & Elevated MRT-6 Deck Check
-  if (!landedThisStep && !state.inWater) {
+  if (!landedThisStep && !state.inWater && !inTrainCarry) {
     const overWater = isInsideWater(state.pos.x, state.pos.z);
     if (overWater && state.pos.y <= PHYSICS.waterSurfaceY && state.vel.y <= 0.5 && !state.swinging) {
       // Splash right through the water surface and sink realistically!
@@ -825,11 +1044,18 @@ export function stepPlayerSimulation(
       if (state.grounded) {
         for (let i = 0; i < buildings.length; i++) {
           const b = buildings[i];
-          if (
-            Math.abs(state.pos.x - b.x) <= b.width * 0.5 + r &&
-            Math.abs(state.pos.z - b.z) <= b.depth * 0.5 + r &&
-            Math.abs(state.pos.y - b.height) < 0.85
-          ) {
+          if (Math.abs(state.pos.y - b.height) >= 0.85) continue;
+          const relX = state.pos.x - b.x;
+          const relZ = state.pos.z - b.z;
+          let lx = relX;
+          let lz = relZ;
+          if (b.rotY) {
+            const cosY = Math.cos(b.rotY);
+            const sinY = Math.sin(b.rotY);
+            lx = relX * cosY - relZ * sinY;
+            lz = relX * sinY + relZ * cosY;
+          }
+          if (Math.abs(lx) <= b.width * 0.5 + r && Math.abs(lz) <= b.depth * 0.5 + r) {
             supportedOnRoof = true;
             state.pos.y = b.height;
             break;
@@ -865,11 +1091,17 @@ export function stepPlayerSimulation(
     }
   }
 
-  // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + SUPERHERO TRAIN-STOPPING POWER ---
-  const stopHeld = Boolean(input.stopHeld) && !inKnockback && !state.swinging && !state.wallClimbing && !state.inWater;
+  // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + 2–3s SUPERHERO TRAIN-STOPPING POWER ---
+  const stopHeld =
+    Boolean(input.stopHeld) &&
+    !inKnockback &&
+    !inTrainCarry &&
+    !state.swinging &&
+    !state.wallClimbing &&
+    !state.inWater;
   let brakedTarget = false;
 
-  if (trains.length > 0 && state.pos.y >= 11.5 && state.pos.y <= 24.5) {
+  if (!inTrainCarry && trains.length > 0 && state.pos.y >= 11.5 && state.pos.y <= 24.5) {
     for (let i = 0; i < trains.length; i++) {
       const tr = trains[i];
       const dx = state.pos.x - tr.x;
@@ -893,7 +1125,6 @@ export function stepPlayerSimulation(
         state.diving = false;
         state.wallClimbing = false;
         state.wallRunMode = 'none';
-        // Carry hero smoothly along the moving train roof
         state.pos.x += tr.vx * dt;
         state.pos.z += tr.vz * dt;
         if (!wasGrounded) {
@@ -903,89 +1134,109 @@ export function stepPlayerSimulation(
         continue;
       }
 
-      // 2. Check if standing on the tracks in front of an oncoming Metro Train
+      // 2. Check if standing on the tracks in front of an oncoming OR stopped Metro Train
       const frontNoseZ = tr.z + tr.dir * tr.halfL;
       const aheadDist = (state.pos.z - frontNoseZ) * tr.dir;
       const onTrackLevel = state.pos.y >= tr.y - 1.4 && state.pos.y < roofY - 0.55;
 
       if (
         onTrackLevel &&
-        Math.abs(dx) < tr.halfW + r + 1.6 &&
-        tr.speed > 0.3 &&
-        aheadDist > -3.0 &&
+        Math.abs(dx) < tr.halfW + r + 1.8 &&
+        aheadDist > -3.2 &&
         aheadDist < 26
       ) {
-        events.canBraceTargetKind = 'train';
+        if (tr.speed > 0.3) {
+          events.canBraceTargetKind = 'train';
+        }
 
-        if (stopHeld) {
-          // SUPERHERO TRAIN-STOPPING POWER! Plant hero firmly ahead of nose and brake train!
+        if (stopHeld && (tr.speed > 0.1 || aheadDist < 8.5)) {
+          // CASE A: SUPERHERO TRAIN-STOPPING POWER!
+          // Smooth 2-3s deceleration, strict anti-clipping outside front bumper, hold-to-keep-stopped!
           brakedTarget = true;
           state.stoppingActive = true;
           state.stoppingTargetKind = 'train';
-          state.stoppingIntensity = Math.min(1, 0.38 + tr.speed / 36);
+          state.stoppingIntensity = tr.speed > 0.3 ? Math.min(1, 0.42 + tr.speed / 38) : 0.28;
           state.vel.x *= Math.exp(-12 * dt);
           state.vel.z *= Math.exp(-12 * dt);
           state.vel.y = 0;
           state.pos.y = Math.max(state.pos.y, 14.2);
           state.grounded = true;
 
-          // Face directly toward the oncoming Metro cab nose
+          // Center smoothly in front of the cab and face directly into the Metro nose
+          state.pos.x += (tr.x - state.pos.x) * Math.min(1, dt * 5.5);
           state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
 
-          // Prevent train nose from ever clipping through Spider-Man's hands while sliding back heroically
-          const minStandDist = 1.95;
-          if (aheadDist < minStandDist) {
+          // Strict anti-clipping front-bumper lock while sliding back heroically under momentum
+          const minStandDist = r + 0.55; // 1.80m outside front nose -> ZERO clipping!
+          if (tr.speed > 0.3 && aheadDist < 8.0) {
+            state.pos.z += tr.dir * Math.min(tr.speed * 0.45, 16) * dt;
+          }
+          const updatedAhead = (state.pos.z - frontNoseZ) * tr.dir;
+          if (updatedAhead < minStandDist) {
             state.pos.z = frontNoseZ + tr.dir * minStandDist;
-          } else if (aheadDist < 7.5) {
-            state.pos.z += tr.dir * tr.speed * 0.18 * dt;
           }
 
-          state.cameraTrauma = Math.max(state.cameraTrauma, 0.18 * state.stoppingIntensity);
+          state.cameraTrauma = Math.max(state.cameraTrauma, 0.22 * state.stoppingIntensity);
           events.brakingTargetKind = 'train';
           events.brakingTargetId = tr.id;
-          events.brakingDecel = 27.5;
+          // Progressive 2-3 second deceleration from 38-41 m/s to 0 km/h!
+          events.brakingDecel = Math.max(13.5, tr.speed * 0.48);
+          events.brakingHoldStopped = true;
           break;
         }
       }
 
-      // 3. Unblocked Solid Collision with Metro Train Hull (High-Speed Knockback OR Solid Side Push-Out!)
-      if (onTrackLevel && Math.abs(dx) < hitHalfX && Math.abs(dz) < hitHalfZ) {
-        const sideSign = dx >= 0 ? 1 : -1;
-        if (tr.speed > 3.5 && state.knockbackTimer <= 0) {
-          // Realistic high-speed Metro train knockback launch!
-          const knockSpeed = Math.min(34, Math.max(14, tr.speed * 1.05));
-          const pushX = sideSign * 0.48 + (tr.vx / Math.max(1, tr.speed)) * 0.85;
-          const pushZ = tr.dir * 0.88;
-          const pushNorm = Math.max(0.01, Math.hypot(pushX, pushZ));
-
-          state.vel.x = (pushX / pushNorm) * knockSpeed;
-          state.vel.z = (pushZ / pushNorm) * knockSpeed;
-          state.vel.y = Math.min(14.5, 6.8 + knockSpeed * 0.25);
-
-          // Immediately eject cleanly outside the train hull
-          if (aheadDist > -4.0) {
-            state.pos.z = frontNoseZ + tr.dir * (r + 1.4);
+      // 3. Unblocked Solid Collision with Metro Train Hull (Case B Two-Stage Impact OR Side Push-Out!)
+      const frontBumperHit = tr.speed > 5.0 && aheadDist > -5.5 && aheadDist <= r + 0.35;
+      if (onTrackLevel && Math.abs(dx) < hitHalfX && (Math.abs(dz) < hitHalfZ || frontBumperHit)) {
+        const sideSign: -1 | 1 = dx >= 0 ? 1 : -1;
+        if (tr.speed > 5.0 && state.knockbackTimer <= 0) {
+          if (aheadDist > -5.5) {
+            // CASE B — STAGE 1 (1.25s): Solidly pin & carry Spider-Man strictly outside front nose bumper!
+            state.trainCarryTimer = 1.25;
+            state.trainCarryId = tr.id;
+            state.trainCarrySide = sideSign;
+            state.pos.z = frontNoseZ + tr.dir * (r + 0.42);
+            state.pos.x = tr.x + sideSign * Math.min(0.55, tr.halfW * 0.3);
+            state.pos.y = Math.max(14.65, tr.y + 0.42);
+            state.vel.x = tr.vx;
+            state.vel.y = 0;
+            state.vel.z = tr.vz;
+            state.grounded = false;
+            state.swinging = false;
+            state.anchor = null;
+            state.diving = false;
+            state.wallClimbing = false;
+            state.wallRunMode = 'none';
+            state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+            state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.48);
+            state.squashY = 0.78;
+            events.trainCarryHit = true;
+            events.trainCarryActive = true;
+            break;
           } else {
-            state.pos.x = tr.x + sideSign * (hitHalfX + 0.5);
+            // Side swipe against passing coaches: clean immediate knockback outside hull
+            const knockSpeed = Math.min(28, Math.max(13, tr.speed * 0.72));
+            state.vel.x = sideSign * knockSpeed * 0.85 + tr.vx * 0.3;
+            state.vel.z = tr.dir * knockSpeed * 0.52;
+            state.vel.y = 11.5;
+            state.pos.x = tr.x + sideSign * (hitHalfX + 0.65);
+            state.pos.y = Math.max(state.pos.y, 14.7);
+            state.grounded = false;
+            state.swinging = false;
+            state.anchor = null;
+            state.diving = false;
+            state.wallClimbing = false;
+            state.wallRunMode = 'none';
+            state.knockbackTimer = 0.62;
+            state.knockbackStrength = 0.8;
+            state.characterYaw = Math.atan2(-state.vel.x, -state.vel.z);
+            state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.55);
+            state.squashY = 0.74;
+            events.trainHit = true;
+            events.trainHitStrength = 0.8;
+            break;
           }
-          state.pos.y = Math.max(state.pos.y, 14.6);
-          state.grounded = false;
-          state.swinging = false;
-          state.anchor = null;
-          state.diving = false;
-          state.wallClimbing = false;
-          state.wallRunMode = 'none';
-
-          const strengthNorm = Math.min(1, knockSpeed / 30);
-          state.knockbackTimer = 0.48 + strengthNorm * 0.45;
-          state.knockbackStrength = strengthNorm;
-          state.characterYaw = Math.atan2(-state.vel.x, -state.vel.z);
-          state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.45 + strengthNorm * 0.4);
-          state.squashY = 0.72;
-
-          events.trainHit = true;
-          events.trainHitStrength = strengthNorm;
-          break;
         } else {
           // Stationary or slow train: solid AABB push-out so hero can NEVER clip through!
           const penX = hitHalfX - Math.abs(dx);
@@ -1003,9 +1254,10 @@ export function stepPlayerSimulation(
     }
   }
 
-  // --- REALISTIC MOVING VEHICLE COLLISION + SUPERHERO VEHICLE-STOPPING POWER ---
+  // --- REALISTIC MOVING VEHICLE COLLISION + HOLD-TO-STOP VEHICLE POWER ---
   if (
     !brakedTarget &&
+    !inTrainCarry &&
     vehicles.length > 0 &&
     state.pos.y < 4.2 &&
     state.pos.y >= -0.4 &&
@@ -1019,31 +1271,30 @@ export function stepPlayerSimulation(
       const hitHalfZ = v.halfL + PHYSICS.playerRadius * 0.72;
 
       const norm = Math.max(0.01, Math.hypot(v.vx, v.vz));
-      const travelX = v.vx / norm;
-      const travelZ = v.vz / norm;
+      const travelX = v.speed > 0.1 ? v.vx / norm : 0;
+      const travelZ = v.speed > 0.1 ? v.vz / norm : dz >= 0 ? 1 : -1;
       const aheadDot = dx * travelX + dz * travelZ - v.halfL;
 
-      // Check if standing in front of an oncoming Dhaka bus/car/CNG
+      // Check if standing in front of an oncoming OR stopped Dhaka bus/car/CNG
       if (
-        v.speed > 0.4 &&
-        Math.abs(dx) < v.halfW + r + 1.3 &&
+        Math.abs(dx) < v.halfW + r + 1.4 &&
         aheadDot > -1.8 &&
         aheadDot < 18 &&
         state.pos.y < v.halfH * 2 + 0.6
       ) {
-        if (events.canBraceTargetKind === 'none') {
+        if (v.speed > 0.4 && events.canBraceTargetKind === 'none') {
           events.canBraceTargetKind = 'vehicle';
         }
-        if (stopHeld) {
+        if (stopHeld && (v.speed > 0.1 || aheadDot < 6.0)) {
           brakedTarget = true;
           state.stoppingActive = true;
           state.stoppingTargetKind = 'vehicle';
-          state.stoppingIntensity = Math.min(1, 0.35 + v.speed / 18);
+          state.stoppingIntensity = v.speed > 0.3 ? Math.min(1, 0.35 + v.speed / 18) : 0.22;
           state.vel.x *= Math.exp(-12 * dt);
           state.vel.z *= Math.exp(-12 * dt);
           state.characterYaw = Math.atan2(v.x - state.pos.x, v.z - state.pos.z);
 
-          const minDist = 1.45;
+          const minDist = r + 0.35;
           if (aheadDot < minDist) {
             state.pos.x = v.x + travelX * (v.halfL + minDist);
             state.pos.z = v.z + travelZ * (v.halfL + minDist);
@@ -1052,7 +1303,9 @@ export function stepPlayerSimulation(
           state.cameraTrauma = Math.max(state.cameraTrauma, 0.12 * state.stoppingIntensity);
           events.brakingTargetKind = 'vehicle';
           events.brakingTargetId = v.id;
-          events.brakingDecel = 25;
+          // Smooth 0.8-1.2s braking + hold-to-keep-stopped!
+          events.brakingDecel = Math.max(12.5, v.speed * 0.95);
+          events.brakingHoldStopped = true;
           break;
         }
       }

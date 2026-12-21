@@ -364,7 +364,7 @@ test('West of Shewrapara has dense, solid collidable buildings balanced with Eas
   );
 });
 
-test('Metro Rail train supports roof riding, unblocked knockback, and Left-Click superhero stopping power', () => {
+test('Metro Rail train supports Two-Stage unblocked impact, 2-3s smooth braking, hold-to-keep-stopped, and roof riding', () => {
   const train = {
     id: 'mrt6-test-1',
     x: 2.6,
@@ -379,9 +379,9 @@ test('Metro Rail train supports roof riding, unblocked knockback, and Left-Click
     dir: 1 as const,
   };
 
-  // 1. Unblocked collision in front of oncoming high-speed train triggers knockback
-  const hitState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 50 }, Math.PI);
-  const hitEv = stepPlayerSimulation(
+  // 1. Case B: Unblocked oncoming Metro train triggers Stage 1 bumper carry (~1.25s, strictly outside nose) -> Stage 2 upward+sideways knockback
+  const hitState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 53.5 }, Math.PI);
+  const hitEv1 = stepPlayerSimulation(
     hitState,
     emptyInput(),
     [],
@@ -393,27 +393,92 @@ test('Metro Rail train supports roof riding, unblocked knockback, and Left-Click
     [],
     [train],
   );
-  assert.equal(hitEv.trainHit, true, 'Expected unblocked oncoming Metro train to trigger trainHit');
-  assert.ok(hitState.knockbackTimer > 0.4, 'Expected knockback recovery timer after train impact');
-
-  // 2. Holding Left Click (stopHeld) in front of oncoming Metro train activates heroic braking!
-  const braceState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 58 }, Math.PI);
-  const braceEv = stepPlayerSimulation(
-    braceState,
-    emptyInput({ stopHeld: true }),
-    [],
-    [],
-    -1,
-    1.0,
-    0.016,
-    DHAKA_LEVEL0_RADIUS_M,
-    [],
-    [train],
+  assert.equal(hitEv1.trainCarryHit, true, 'Expected Stage 1 trainCarryHit on unblocked oncoming train impact');
+  assert.ok(hitState.trainCarryTimer > 1.0, 'Expected ~1.25s Stage 1 front-bumper carry timer');
+  assert.ok(
+    hitState.pos.z >= train.z + train.halfL + 1.5,
+    `Hero must stay strictly outside train front nose during Stage 1 carry (z=${hitState.pos.z})`,
   );
-  assert.equal(braceState.stoppingActive, true, 'Expected stoppingActive when holding Left Click');
-  assert.equal(braceEv.brakingTargetKind, 'train', 'Expected train braking event');
-  assert.equal(braceEv.brakingTargetId, 'mrt6-test-1');
-  assert.equal(braceEv.trainHit, false, 'Bracing hero should not take unblocked knockback');
+
+  // Step through Stage 1 carry until Stage 2 knockback launch fires
+  let stage2Fired = false;
+  const movingTrain = { ...train };
+  for (let i = 0; i < 95; i++) {
+    movingTrain.z += movingTrain.vz * 0.016;
+    const ev = stepPlayerSimulation(
+      hitState,
+      emptyInput(),
+      [],
+      [],
+      -1,
+      1.0 + (i + 1) * 0.016,
+      0.016,
+      DHAKA_LEVEL0_RADIUS_M,
+      [],
+      [movingTrain],
+    );
+    if (!stage2Fired) {
+      assert.ok(
+        hitState.pos.z >= movingTrain.z + movingTrain.halfL + 1.4,
+        `Hero clipped inside train nose during Stage 1 carry: heroZ=${hitState.pos.z}, noseZ=${movingTrain.z + movingTrain.halfL}`,
+      );
+    }
+    if (ev.trainHit) {
+      stage2Fired = true;
+      break;
+    }
+  }
+  assert.equal(stage2Fired, true, 'Expected Stage 2 trainHit knockback after Stage 1 carry');
+  assert.ok(hitState.knockbackTimer > 0.4, 'Expected knockback recovery timer after Stage 2 launch');
+  assert.ok(hitState.vel.y > 12, `Expected Stage 2 upward launch, got vy=${hitState.vel.y}`);
+  assert.ok(Math.abs(hitState.vel.x) > 10, `Expected Stage 2 sideways clear launch, got vx=${hitState.vel.x}`);
+
+  // 2. Case A: Holding Left Click brakes smoothly over ~2-3s with strict anti-clipping and holds at 0 km/h while held
+  const brakeTrain = { ...train, z: 0, speed: 40, vz: 40 };
+  const braceState = createInitialPlayerState({ x: 2.6, y: 14.3, z: 54.5 }, Math.PI);
+  let elapsed = 0;
+  const dt = 0.02;
+  let stoppedAt = -1;
+  for (let i = 0; i < 180; i++) {
+    brakeTrain.z += brakeTrain.dir * brakeTrain.speed * dt;
+    const ev = stepPlayerSimulation(
+      braceState,
+      emptyInput({ stopHeld: true }),
+      [],
+      [],
+      -1,
+      1.0 + elapsed,
+      dt,
+      DHAKA_LEVEL0_RADIUS_M,
+      [],
+      [brakeTrain],
+    );
+    assert.equal(braceState.stoppingActive, true, 'Expected stoppingActive while holding Left Click');
+    assert.equal(ev.brakingTargetKind, 'train', 'Expected train braking event');
+    assert.equal(ev.brakingTargetId, 'mrt6-test-1');
+    assert.equal(ev.trainHit, false, 'Bracing hero should never take unblocked knockback');
+    assert.ok(
+      braceState.pos.z >= brakeTrain.z + brakeTrain.halfL + 1.7,
+      `Bracing hero clipped into front nose: heroZ=${braceState.pos.z}, noseZ=${brakeTrain.z + brakeTrain.halfL}`,
+    );
+
+    if (brakeTrain.speed > 0) {
+      brakeTrain.speed = Math.max(0, brakeTrain.speed - ev.brakingDecel * dt);
+      brakeTrain.vz = brakeTrain.dir * brakeTrain.speed;
+      if (brakeTrain.speed === 0) {
+        stoppedAt = elapsed;
+      }
+    } else {
+      // Once stopped at 0 km/h while Left Click remains held, brakingHoldStopped MUST stay true!
+      assert.equal(ev.brakingHoldStopped, true, 'Held stopped train must emit brakingHoldStopped=true');
+      break;
+    }
+    elapsed += dt;
+  }
+  assert.ok(
+    stoppedAt >= 1.6 && stoppedAt <= 3.3,
+    `Expected realistic 2-3s train braking stop duration, got ${stoppedAt.toFixed(2)}s`,
+  );
 
   // 3. Landing on top of the Metro train roof supports standing & riding along!
   const roofState = createInitialPlayerState({ x: 2.6, y: 18.6, z: 10 }, 0);
@@ -434,4 +499,151 @@ test('Metro Rail train supports roof riding, unblocked knockback, and Left-Click
   assert.equal(roofState.grounded, true, 'Expected hero to land safely on Metro train roof');
   assert.ok(roofState.pos.z > 10.3, `Expected train roof to carry hero forward, got z=${roofState.pos.z}`);
 });
+
+test('Open walkable MRT-6 Metro Stations allow passing straight through tracks, standing on platforms, concourse & roof', () => {
+  const buildings = generateCityBuildings();
+  const shewrapara = METRO_STATIONS.find((s) => s.id === 'shewrapara');
+  assert.ok(shewrapara);
+
+  // 1. Walking right down the center track inside Shewrapara station at deck height (y=14.2) is never ejected
+  const trackState = createInitialPlayerState({ x: shewrapara.x, y: 14.22, z: shewrapara.z }, Math.PI);
+  trackState.grounded = true;
+  for (let i = 0; i < 20; i++) {
+    stepPlayerSimulation(trackState, emptyInput({ forward: true }), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.ok(
+    trackState.pos.y >= 14.1 && trackState.pos.y <= 15.3,
+    `Hero should walk freely inside open station track deck, got y=${trackState.pos.y}`,
+  );
+  assert.ok(
+    Math.abs(trackState.pos.x - shewrapara.x) < 10,
+    `Hero should not be ejected sideways out of open station, got x=${trackState.pos.x}`,
+  );
+
+  // 2. Standing on the raised East passenger platform lands cleanly at y = 15.15m
+  const cos = Math.cos(shewrapara.corridorYaw);
+  const sin = Math.sin(shewrapara.corridorYaw);
+  const platX = shewrapara.x + 7.75 * cos;
+  const platZ = shewrapara.z - 7.75 * sin;
+  const platState = createInitialPlayerState({ x: platX, y: 15.6, z: platZ }, 0);
+  platState.grounded = false;
+  platState.vel.y = -4;
+  for (let i = 0; i < 15; i++) {
+    stepPlayerSimulation(platState, emptyInput(), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.equal(platState.grounded, true, 'Hero should land on raised passenger platform');
+  assert.ok(
+    Math.abs(platState.pos.y - 15.15) < 0.2,
+    `Expected passenger platform elevation ~15.15m, got y=${platState.pos.y}`,
+  );
+
+  // 3. Lower concourse floor supports walking underneath the track deck at y = 9.4m
+  const concourseState = createInitialPlayerState({ x: shewrapara.x, y: 9.8, z: shewrapara.z }, 0);
+  concourseState.grounded = false;
+  concourseState.vel.y = -4;
+  for (let i = 0; i < 15; i++) {
+    stepPlayerSimulation(concourseState, emptyInput(), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.equal(concourseState.grounded, true, 'Hero should stand on lower station concourse floor');
+  assert.ok(
+    Math.abs(concourseState.pos.y - 9.4) < 0.25,
+    `Expected lower concourse elevation ~9.4m, got y=${concourseState.pos.y}`,
+  );
+
+  // 4. Overhead arched canopy roof supports landing at y = 24.6m
+  const roofState = createInitialPlayerState({ x: shewrapara.x, y: 25.0, z: shewrapara.z }, 0);
+  roofState.grounded = false;
+  roofState.vel.y = -4;
+  for (let i = 0; i < 15; i++) {
+    stepPlayerSimulation(roofState, emptyInput(), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.equal(roofState.grounded, true, 'Hero should land cleanly on top of arched station roof');
+  assert.ok(
+    Math.abs(roofState.pos.y - 24.6) < 0.25,
+    `Expected station canopy roof elevation ~24.6m, got y=${roofState.pos.y}`,
+  );
+});
+
+test('Ground-to-air Web-Swing (E) immediately lifts hero upward off Begum Rokeya Sarani with zero ground dragging', () => {
+  const buildings = generateCityBuildings();
+  // Standing on Begum Rokeya Sarani street level facing North along the avenue
+  const state = createInitialPlayerState({ x: 14, y: 0, z: 240 }, Math.PI);
+  state.grounded = true;
+  state.vel = { x: 0, y: 0, z: -12 };
+
+  const ev0 = stepPlayerSimulation(
+    state,
+    emptyInput({ forward: true, swingHeld: true, swingJustPressed: true }),
+    buildings,
+    [],
+    -1,
+    0,
+    1 / 60,
+  );
+  assert.equal(ev0.swingStarted, true, 'Expected E from street level to attach immediately');
+  assert.equal(state.grounded, false, 'Hero must immediately detach from ground on E swing');
+  assert.ok(state.vel.y >= 15.5, `Expected immediate upward lift vel.y >= 15.5, got ${state.vel.y}`);
+
+  // Simulate next 0.45s while holding E: hero must rise well above street level without dragging
+  let maxAltitude = state.pos.y;
+  for (let i = 1; i <= 28; i++) {
+    stepPlayerSimulation(
+      state,
+      emptyInput({ forward: true, swingHeld: true }),
+      buildings,
+      [],
+      -1,
+      i / 60,
+      1 / 60,
+    );
+    if (state.pos.y > maxAltitude) maxAltitude = state.pos.y;
+  }
+  assert.ok(maxAltitude > 4.5, `Expected hero to swing cleanly into the air (> 4.5m), maxY=${maxAltitude}`);
+  assert.ok(state.pos.y > 2.5, `Hero should stay airborne and not drag on asphalt, y=${state.pos.y}`);
+});
+
+test('MRT-6 viaduct edges, overhead gantries, vault-zip, and flared pier wall-running work seamlessly', () => {
+  const buildings = generateCityBuildings();
+
+  // 1. Looking up from Begum Rokeya Sarani near viaduct finds elevated viaduct/gantry anchor
+  const streetPos = { x: 12, y: 1.0, z: 320 };
+  const anchor = findBestSwingAnchor(streetPos, { x: 0, y: 0, z: -8 }, Math.PI, buildings, -0.35);
+  assert.ok(anchor !== null, 'Expected an elevated anchor when looking up at MRT-6 viaduct');
+  assert.ok(anchor.point.y >= 15.0, `Expected elevated viaduct/gantry/building anchor >= 15m, got ${anchor.point.y}`);
+
+  // 2. Pressing SPACE from street while looking up at viaduct launches high enough to vault onto viaduct deck
+  const vaultState = createInitialPlayerState({ x: 10.5, y: 0, z: 320 }, Math.PI);
+  vaultState.grounded = true;
+  const vaultEv = stepPlayerSimulation(
+    vaultState,
+    emptyInput({ forward: true, jumpJustPressed: true }),
+    buildings,
+    [],
+    -1,
+    0,
+    1 / 60,
+    DHAKA_LEVEL0_RADIUS_M,
+    [],
+    [],
+    -0.35,
+  );
+  assert.equal(vaultEv.jumped || vaultEv.zipped, true, 'Expected jump/zip launch toward viaduct');
+  assert.ok(vaultState.vel.y >= 19.5, `Expected strong street-to-viaduct upward vault vel.y >= 19.5, got ${vaultState.vel.y}`);
+
+  // 3. Running into a flared MRT-6 pier engages vertical wall-running up toward the viaduct!
+  const pier = buildings.find((b) => b.style === 'metroPier' && Math.abs(b.z - 320) < 120);
+  assert.ok(pier, 'Expected a metroPier near z=320');
+  const pierState = createInitialPlayerState(
+    { x: pier.x, y: 3.0, z: pier.z + pier.depth * 0.5 + 1.1 },
+    Math.PI, // Facing North into south face of pier
+  );
+  pierState.grounded = false;
+  for (let i = 0; i < 14; i++) {
+    stepPlayerSimulation(pierState, emptyInput({ forward: true }), buildings, [], -1, i * 0.016, 0.016);
+  }
+  assert.equal(pierState.wallClimbing, true, 'Expected vertical wall-run to engage on flared MRT-6 pier');
+  assert.equal(pierState.wallRunMode, 'vertical', 'Expected vertical wall-run mode on MRT-6 pier');
+  assert.ok(pierState.pos.y > 4.8, `Expected hero to climb upward along MRT-6 pier, got y=${pierState.pos.y}`);
+});
+
 

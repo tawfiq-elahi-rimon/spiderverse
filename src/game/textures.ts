@@ -417,6 +417,51 @@ export function createMetroStationSignTexture(
 }
 
 /**
+ * Generates the crisp white-badge + emerald-green front/rear open station portal sign
+ * (`MRT-06 | Shewrapara • শেওড়াপাড়া`) matching Reference 2.
+ */
+export function createStationPortalSignTexture(
+  name: string,
+  bnName: string,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+
+  // White left MRT-06 badge + emerald green station bar
+  ctx.fillStyle = '#0e7c47';
+  ctx.fillRect(0, 0, 512, 96);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 128, 96);
+
+  // Subtle top/bottom white frame border
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 508, 92);
+
+  // Crisp MRT-06 typography
+  ctx.fillStyle = '#0b5d36';
+  ctx.font = '900 30px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('MRT-06', 64, 49);
+
+  // Crisp English + Bengali station title
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 30px "Noto Sans Bengali", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${name} • ${bnName}`, 144, 49);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
  * Generates authentic Dhaka Metro Rail (MRT-6) terracotta-brick concourse exterior texture.
  */
 export function createTerracottaBrickTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -487,27 +532,20 @@ export function createBegumRokeyaRoadTexture(maxAnisotropy: number): THREE.Canva
   ctx.fillRect(150, 0, 22, h);
   ctx.fillRect(196, 0, 22, h);
 
-  // Signature crisp yellow & black curb lines (matching Dhaka / metrorailgame.vercel.app)
-  for (let y = 0; y < h; y += 32) {
-    ctx.fillStyle = (y / 32) % 2 === 0 ? '#f4c430' : '#23262e';
-    ctx.fillRect(9, y, 6, 32);
-    ctx.fillRect(w - 15, y, 6, 32);
-    ctx.fillRect(w * 0.5 - 9, y, 5, 32);
-    ctx.fillRect(w * 0.5 + 4, y, 5, 32);
-  }
-
-  // Crisp solid edge white shoulder lines
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-  ctx.fillRect(19, 0, 2.5, h);
-  ctx.fillRect(w - 21.5, 0, 2.5, h);
+  // Bright continuous yellow roadside & median curb stripes (matching Reference 1 & Reference 2!)
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(8, 0, 7, h);
+  ctx.fillRect(w - 15, 0, 7, h);
+  ctx.fillRect(w * 0.5 - 10, 0, 5.5, h);
+  ctx.fillRect(w * 0.5 + 4.5, 0, 5.5, h);
 
   // Crisp dashed white lane dividers (3 lanes each side)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
   for (let y = 10; y < h; y += 64) {
-    ctx.fillRect(54, y, 3.5, 32);
-    ctx.fillRect(92, y, 3.5, 32);
-    ctx.fillRect(160, y, 3.5, 32);
-    ctx.fillRect(198, y, 3.5, 32);
+    ctx.fillRect(52, y, 4.2, 34);
+    ctx.fillRect(90, y, 4.2, 34);
+    ctx.fillRect(162, y, 4.2, 34);
+    ctx.fillRect(200, y, 4.2, 34);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -990,6 +1028,14 @@ const DHAKA_BILLBOARDS = [
     subtitle: 'দেশ ও মানুষের কল্যাণে · ঢাকা',
     titleColor: '#ffffff',
     subColor: '#fef3c7',
+  },
+  {
+    bg: '#0369a1',
+    border: '#e0f2fe',
+    title: 'DHAKA FURNITURE',
+    subtitle: 'বেগম রোকেয়া সরণি · শেওড়াপাড়া',
+    titleColor: '#ffffff',
+    subColor: '#bae6fd',
   },
 ];
 

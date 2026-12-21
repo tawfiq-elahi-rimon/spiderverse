@@ -1658,6 +1658,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       !state.wallClimbing &&
       !state.inWater &&
       state.knockbackTimer <= 0 &&
+      state.trainCarryTimer <= 0 &&
       speedH <= 1.2;
 
     // Idle fidget scheduler: triggers a random natural fidget every 5-9 seconds of standing idle,
@@ -1740,7 +1741,34 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     let headYaw = 0;
     let headRoll = 0;
 
-    if (state.knockbackTimer > 0) {
+    if (state.trainCarryTimer > 0) {
+      // Stage 1 Unblocked Metro Train Impact: pinned/struggling strictly outside the front cab nose!
+      const jitter = Math.sin(simTime * 46);
+      const flail = Math.cos(simTime * 22);
+      bodyPitch = -0.32 + jitter * 0.08;
+      bodyRoll = flail * 0.22;
+      hipsY = 0.88 + Math.abs(jitter) * 0.05;
+      torsoPitch = -0.18;
+      lShoulderX = -1.78 + flail * 0.35;
+      rShoulderX = -1.78 - flail * 0.35;
+      lShoulderZ = -0.42;
+      rShoulderZ = 0.42;
+      lElbowX = -0.42 + jitter * 0.14;
+      rElbowX = -0.42 - jitter * 0.14;
+      lElbowZ = 0.1;
+      rElbowZ = -0.1;
+      lHipX = -0.82 + flail * 0.22;
+      rHipX = -0.62 - flail * 0.22;
+      lHipZ = -0.14;
+      rHipZ = 0.14;
+      lKneeX = 1.18 + jitter * 0.16;
+      rKneeX = 0.96 - jitter * 0.16;
+      lAnkleX = 0.25;
+      rAnkleX = 0.25;
+      lAnkleZ = 0;
+      rAnkleZ = 0;
+      headPitch = -0.28 + jitter * 0.1;
+    } else if (state.knockbackTimer > 0) {
       const t = state.knockbackTimer;
       bodyPitch = -0.95 - Math.sin(t * 14) * 0.55;
       bodyRoll = Math.cos(t * 12) * 0.65;
