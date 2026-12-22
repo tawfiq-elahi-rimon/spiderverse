@@ -8,7 +8,7 @@ import {
   DHAKA_CENTER,
   getUnlockedStations,
 } from '../game/courses';
-import type { LiveTrainMapPoint } from '../game/types';
+import type { BossMapPoint, LiveTrainMapPoint } from '../game/types';
 
 interface DhakaGoogleMinimapProps {
   playerLat: number;
@@ -22,6 +22,7 @@ interface DhakaGoogleMinimapProps {
   nearBoundary: boolean;
   neighborhoodLabel: string;
   liveTrains: LiveTrainMapPoint[];
+  bossMarkers?: BossMapPoint[];
   quotaExceeded: boolean;
   onOpenFullMap: () => void;
 }
@@ -143,6 +144,7 @@ function DhakaLeafletMinimap({
   unlockedRadiusM,
   playerLevel,
   liveTrains,
+  bossMarkers,
 }: {
   playerLat: number;
   playerLng: number;
@@ -150,12 +152,14 @@ function DhakaLeafletMinimap({
   unlockedRadiusM: number;
   playerLevel: number;
   liveTrains: LiveTrainMapPoint[];
+  bossMarkers: BossMapPoint[];
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const boundaryRef = useRef<L.Circle | null>(null);
   const unlockedLineRef = useRef<L.Polyline | null>(null);
   const trainMarkersRef = useRef<Map<string, L.CircleMarker>>(new Map());
+  const bossMarkersRef = useRef<Map<string, L.CircleMarker>>(new Map());
 
   useEffect(() => {
     const el = containerRef.current;
@@ -218,6 +222,7 @@ function DhakaLeafletMinimap({
     return () => {
       window.clearTimeout(timer);
       trainMarkersRef.current.clear();
+      bossMarkersRef.current.clear();
       map.remove();
       mapRef.current = null;
     };
@@ -252,7 +257,32 @@ function DhakaLeafletMinimap({
         trainMarkersRef.current.set(tr.id, marker);
       }
     }
-  }, [playerLat, playerLng, unlockedRadiusM, playerLevel, liveTrains]);
+
+    // Sync Dr. Doom & Latverian Witch markers
+    const activeBossIds = new Set<string>();
+    for (const b of bossMarkers) {
+      activeBossIds.add(b.id);
+      const existing = bossMarkersRef.current.get(b.id);
+      if (existing) {
+        existing.setLatLng([b.lat, b.lng]);
+      } else {
+        const marker = L.circleMarker([b.lat, b.lng], {
+          radius: b.kind === 'doom' ? 6 : 4.5,
+          fillColor: b.kind === 'doom' ? '#10b981' : '#a855f7',
+          color: '#ffffff',
+          weight: 2,
+          fillOpacity: 1,
+        }).addTo(map);
+        bossMarkersRef.current.set(b.id, marker);
+      }
+    }
+    for (const [id, marker] of bossMarkersRef.current.entries()) {
+      if (!activeBossIds.has(id)) {
+        marker.remove();
+        bossMarkersRef.current.delete(id);
+      }
+    }
+  }, [playerLat, playerLng, unlockedRadiusM, playerLevel, liveTrains, bossMarkers]);
 
   return (
     <div className="relative w-full h-full">
@@ -286,6 +316,7 @@ export function DhakaGoogleMinimap({
   nearBoundary,
   neighborhoodLabel,
   liveTrains,
+  bossMarkers = [],
   quotaExceeded,
   onOpenFullMap,
 }: DhakaGoogleMinimapProps) {
@@ -354,6 +385,18 @@ export function DhakaGoogleMinimap({
                 </AdvancedMarker>
               ))}
 
+              {bossMarkers.map((b) => (
+                <AdvancedMarker key={b.id} position={{ lat: b.lat, lng: b.lng }} zIndex={48} title={b.label}>
+                  <div
+                    className={`rounded-full border-2 border-white shadow-md ${
+                      b.kind === 'doom'
+                        ? 'w-3.5 h-3.5 bg-emerald-500 shadow-[0_0_8px_#10b981]'
+                        : 'w-2.5 h-2.5 bg-purple-500 shadow-[0_0_6px_#a855f7]'
+                    }`}
+                  />
+                </AdvancedMarker>
+              ))}
+
               <AdvancedMarker position={{ lat: playerLat, lng: playerLng }} zIndex={50}>
                 <div
                   style={{ transform: `rotate(${headingDeg}deg)` }}
@@ -380,6 +423,7 @@ export function DhakaGoogleMinimap({
             unlockedRadiusM={unlockedRadiusM}
             playerLevel={playerLevel}
             liveTrains={liveTrains}
+            bossMarkers={bossMarkers}
           />
         )}
 

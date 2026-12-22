@@ -1,4 +1,5 @@
-import { ArrowRight, Coins, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, Coins, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { formatRaceTime, SKY_PRESET_ORDER, SKY_PRESETS } from '../game/courses';
 import { getSkinById } from '../game/skins';
 import type { CourseId, SkinId, SkyPresetId } from '../game/types';
@@ -10,6 +11,7 @@ interface TitleOverlayProps {
   playerLevel: number;
   playerXp: number;
   playerCoins: number;
+  availableSkillPoints: number;
   equippedSkinId: SkinId;
   unlockedRadiusKm: number;
   muted: boolean;
@@ -18,6 +20,7 @@ interface TitleOverlayProps {
   onPlayNow: () => void;
   onSelectSky: (id: SkyPresetId) => void;
   onOpenSuitShop: () => void;
+  onOpenAbilities: () => void;
   onOpenZones: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
@@ -30,6 +33,7 @@ export function TitleOverlay({
   playerLevel,
   playerXp,
   playerCoins,
+  availableSkillPoints,
   equippedSkinId,
   unlockedRadiusKm,
   muted,
@@ -38,12 +42,31 @@ export function TitleOverlay({
   onPlayNow,
   onSelectSky,
   onOpenSuitShop,
+  onOpenAbilities,
   onOpenZones,
   onOpenSettings,
   onToggleMute,
 }: TitleOverlayProps) {
   const metroBest = bestTimes.metroRun;
   const equippedSkin = getSkinById(equippedSkinId);
+  const [fontsReady, setFontsReady] = useState(() =>
+    typeof document !== 'undefined' && document.fonts ? document.fonts.status === 'loaded' : true,
+  );
+
+  useEffect(() => {
+    if (fontsReady || typeof document === 'undefined' || !document.fonts) return;
+    let active = true;
+    const fallbackTimer = window.setTimeout(() => {
+      if (active) setFontsReady(true);
+    }, 140);
+    document.fonts.ready.then(() => {
+      if (active) setFontsReady(true);
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [fontsReady]);
 
   return (
     <div
@@ -126,7 +149,10 @@ export function TitleOverlay({
           </div>
 
           <h1
-            className="mt-2 font-['Barlow_Condensed'] text-6xl sm:text-7xl md:text-[84px] font-black tracking-[0.03em] uppercase text-white leading-[0.92] drop-shadow-[0_6px_22px_rgba(0,0,0,0.45)]"
+            data-testid="title-logo"
+            className={`mt-2 font-display text-6xl sm:text-7xl md:text-[84px] font-bold tracking-[0.04em] uppercase text-white leading-[0.92] drop-shadow-[0_6px_22px_rgba(0,0,0,0.45)] transition-opacity duration-150 ${
+              fontsReady ? 'opacity-100' : 'opacity-0'
+            }`}
           >
             SPIDERVERSE
           </h1>
@@ -227,6 +253,29 @@ export function TitleOverlay({
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-[#f59e0b] group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenAbilities}
+              data-testid="open-abilities-button"
+              className="group flex items-center justify-between py-3 border-t border-white/15 text-left transition-colors cursor-pointer"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold tracking-wide text-emerald-300 group-hover:text-white transition-colors">
+                  <span>Abilities &amp; Upgrades</span>
+                  {availableSkillPoints > 0 && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      +{availableSkillPoints} PT
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-white/55 mt-0.5">
+                  Max HP · Melee Power · Web-Trap · Super Strength
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-emerald-400 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
             </button>
 
             <button

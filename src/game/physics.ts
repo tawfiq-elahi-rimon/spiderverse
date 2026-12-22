@@ -47,6 +47,13 @@ export const PHYSICS = {
   jumpBufferDuration: 0.15,
 } as const;
 
+export interface AbilityPhysicsMods {
+  swingSpeedMult?: number;
+  brakePowerMult?: number;
+  pushSpeedMs?: number;
+  hpRegenPerSec?: number;
+}
+
 export interface StepEvents {
   jumped: boolean;
   zipped: boolean;
@@ -68,13 +75,18 @@ export interface StepEvents {
   brakingTargetId: string | null;
   brakingDecel: number;
   brakingHoldStopped: boolean;
+  pushVelZ: number;
   canBraceTargetKind: 'none' | 'train' | 'vehicle';
+  canWallCling: boolean;
+  hpDamageTaken: number;
+  hpDamageCause: string | null;
 }
 
 export function createInitialPlayerState(
   startPos: Vec3,
   startYaw: number,
   unlockedRadiusM = DHAKA_LEVEL0_RADIUS_M,
+  maxHp = 100,
 ): PlayerSimState {
   const dist = Math.hypot(startPos.x, startPos.z);
   const warningRadius = Math.max(0, unlockedRadiusM - 280);
@@ -84,17 +96,26 @@ export function createInitialPlayerState(
     yaw: startYaw,
     characterYaw: startYaw,
     pitch: -0.06,
+    hp: maxHp,
+    maxHp,
+    damageInvulnTimer: 0,
+    timeSinceDamage: 10,
     grounded: true,
     inWater: false,
     wallClimbing: false,
     wallRunMode: 'none',
+    wallClinging: false,
     wallNormal: { x: 0, y: 0, z: 1 },
     swinging: false,
     diving: false,
     sprinting: false,
     stoppingActive: false,
+    pushingActive: false,
     stoppingTargetKind: 'none',
     stoppingIntensity: 0,
+    meleeComboStep: 0,
+    meleeAnimTimer: 0,
+    webShootAnimTimer: 0,
     steerBank: 0,
     knockbackTimer: 0,
     knockbackStrength: 0,
@@ -118,6 +139,21 @@ export function createInitialPlayerState(
     distanceFromCenter: dist,
     nearBoundary: dist >= warningRadius,
   };
+}
+
+function applyGradualDamage(
+  state: PlayerSimState,
+  events: StepEvents,
+  amount: number,
+  cause: string,
+  invulnSec: number,
+): void {
+  if (amount <= 0 || state.damageInvulnTimer > 0 || state.hp <= 0) return;
+  state.hp = Math.max(0, state.hp - amount);
+  state.damageInvulnTimer = invulnSec;
+  state.timeSinceDamage = 0;
+  events.hpDamageTaken += amount;
+  events.hpDamageCause = cause;
 }
 
 export function vecLength(v: Vec3): number {
@@ -335,8 +371,14 @@ export function stepPlayerSimulation(
   vehicles: VehicleCollider[] = [],
   trains: TrainCollider[] = [],
   lookPitch = 0,
+  abilityMods?: AbilityPhysicsMods,
 ): StepEvents {
   const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+  const swingSpeedMult = abilityMods?.swingSpeedMult ?? 1.0;
+  const brakePowerMult = abilityMods?.brakePowerMult ?? 1.0;
+  const pushSpeedMs = abilityMods?.pushSpeedMs ?? 6.5;
+  const hpRegenPerSec = abilityMods?.hpRegenPerSec ?? 3.5;
+
   const events: StepEvents = {
     jumped: false,
     zipped: false,
@@ -358,19 +400,35 @@ export function stepPlayerSimulation(
     brakingTargetId: null,
     brakingDecel: 0,
     brakingHoldStopped: false,
+    pushVelZ: 0,
     canBraceTargetKind: 'none',
+    canWallCling: false,
+    hpDamageTaken: 0,
+    hpDamageCause: null,
   };
 
   state.stoppingActive = false;
+  state.pushingActive = false;
   state.stoppingTargetKind = 'none';
   state.stoppingIntensity = 0;
 
-  // Timers
+  // Timers & passive out-of-combat HP recovery
   if (state.zipCooldown > 0) state.zipCooldown = Math.max(0, state.zipCooldown - dt);
   if (state.trickTimer > 0) state.trickTimer = Math.max(0, state.trickTimer - dt);
   if (state.knockbackTimer > 0) state.knockbackTimer = Math.max(0, state.knockbackTimer - dt);
+  if (state.damageInvulnTimer > 0) state.damageInvulnTimer = Math.max(0, state.damageInvulnTimer - dt);
+  if (state.meleeAnimTimer > 0) {
+    state.meleeAnimTimer = Math.max(0, state.meleeAnimTimer - dt);
+    if (state.meleeAnimTimer === 0) state.meleeComboStep = 0;
+  }
+  if (state.webShootAnimTimer > 0) state.webShootAnimTimer = Math.max(0, state.webShootAnimTimer - dt);
   if (state.cameraTrauma > 0) state.cameraTrauma = Math.max(0, state.cameraTrauma - dt * 2.2);
   state.squashY += (1 - state.squashY) * (1 - Math.exp(-12 * dt));
+
+  state.timeSinceDamage += dt;
+  if (state.hp > 0 && state.hp < state.maxHp && state.timeSinceDamage >= 5.0) {
+    state.hp = Math.min(state.maxHp, state.hp + hpRegenPerSec * dt);
+  }
 
   if (input.jumpJustPressed) {
     state.jumpBufferTimer = PHYSICS.jumpBufferDuration;
@@ -423,6 +481,11 @@ export function stepPlayerSimulation(
   const inKnockback = state.knockbackTimer > 0;
   const inTrainCarry = state.trainCarryTimer > 0;
 
+  // Release Wall-Cling immediately when Left Click is released or interrupted
+  if (state.wallClinging && (!input.stopHeld || inKnockback || inTrainCarry || state.inWater)) {
+    state.wallClinging = false;
+  }
+
   // Begin Web Swing on E press (or hold in air / escape from water!)
   if (
     !inKnockback &&
@@ -450,6 +513,7 @@ export function stepPlayerSimulation(
       state.inWater = false;
       state.diving = false;
       state.wallClimbing = false;
+      state.wallClinging = false;
       state.wallRunMode = 'none';
       state.grounded = false;
       state.anchor = anchor;
@@ -589,10 +653,13 @@ export function stepPlayerSimulation(
       }
       state.squashY = 1.22;
       events.jumped = true;
-    } else if (state.wallClimbing) {
+    } else if (state.wallClimbing || state.wallClinging) {
       state.wallClimbing = false;
+      state.wallClinging = false;
       state.wallRunMode = 'none';
       state.jumpBufferTimer = 0;
+      state.pos.x += state.wallNormal.x * 0.45;
+      state.pos.z += state.wallNormal.z * 0.45;
       state.vel.x = state.wallNormal.x * 22 + fwd.x * 13;
       state.vel.z = state.wallNormal.z * 22 + fwd.z * 13;
       state.vel.y = 23;
@@ -631,32 +698,43 @@ export function stepPlayerSimulation(
 
   // Apply forces per movement mode
   if (inTrainCarry) {
-    // Stage 1 Unblocked Metro Train Impact: pinned strictly outside the front nose bumper for 1.0–1.5s,
+    // Stage 1 Unblocked Metro Train Impact: pinned strictly outside the diagonal front nose bumper for 1.25s,
     // then Stage 2 launches hero realistically upward & off to the side!
     const tr = trains.find((t) => t.id === state.trainCarryId) ?? null;
     if (tr && tr.speed > 2.0) {
       state.trainCarryTimer = Math.max(0, state.trainCarryTimer - dt);
-      const frontNoseZ = tr.z + tr.dir * tr.halfL;
-      const noseClear = PHYSICS.playerRadius + 0.42;
-      state.pos.z = frontNoseZ + tr.dir * noseClear;
-      state.pos.x = tr.x + state.trainCarrySide * Math.min(0.55, tr.halfW * 0.3);
+      const rawFx = tr.dirX ?? 0;
+      const rawFz = tr.dirZ ?? tr.dir;
+      const fLen = Math.max(0.0001, Math.hypot(rawFx, rawFz));
+      const ux = rawFx / fLen;
+      const uz = rawFz / fLen;
+      const rx = uz;
+      const rz = -ux;
+      const noseX = tr.x + ux * tr.halfL;
+      const noseZ = tr.z + uz * tr.halfL;
+      const noseClear = PHYSICS.playerRadius + 0.48;
+      const sideOffset = state.trainCarrySide * Math.min(0.55, tr.halfW * 0.3);
+
+      state.pos.x = noseX + ux * noseClear + rx * sideOffset;
+      state.pos.z = noseZ + uz * noseClear + rz * sideOffset;
       state.pos.y = Math.max(14.65, tr.y + 0.42);
       state.vel.x = tr.vx;
       state.vel.y = 0;
       state.vel.z = tr.vz;
       state.grounded = false;
-      state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+      state.characterYaw = Math.atan2(-ux, -uz);
       state.cameraTrauma = Math.max(state.cameraTrauma, 0.36);
       events.trainCarryActive = true;
 
       if (state.trainCarryTimer <= 0) {
         // Stage 2 Launch: clear upward + sideways knockback arc off the front nose!
         const side = state.trainCarrySide;
-        state.vel.x = side * 16.5 + tr.vx * 0.45;
-        state.vel.z = tr.dir * Math.max(15, tr.speed * 0.56);
+        const launchFwd = Math.max(15, tr.speed * 0.56);
+        state.vel.x = rx * side * 16.5 + ux * launchFwd;
+        state.vel.z = rz * side * 16.5 + uz * launchFwd;
         state.vel.y = 16.8;
-        state.pos.x = tr.x + side * (tr.halfW + PHYSICS.playerRadius + 0.65);
-        state.pos.z = frontNoseZ + tr.dir * (PHYSICS.playerRadius + 1.45);
+        state.pos.x = noseX + ux * (PHYSICS.playerRadius + 1.55) + rx * side * (tr.halfW + PHYSICS.playerRadius + 0.65);
+        state.pos.z = noseZ + uz * (PHYSICS.playerRadius + 1.55) + rz * side * (tr.halfW + PHYSICS.playerRadius + 0.65);
         state.pos.y = 15.25;
         state.trainCarryId = null;
         state.knockbackTimer = 0.72;
@@ -680,6 +758,21 @@ export function stepPlayerSimulation(
     state.pos.x += state.vel.x * dt;
     state.pos.y += state.vel.y * dt;
     state.pos.z += state.vel.z * dt;
+  } else if (state.wallClinging) {
+    // Firm Wall-Cling: zero gravity, zero sliding, locked flush to building facade while Left Click is held!
+    state.vel.x = 0;
+    state.vel.y = 0;
+    state.vel.z = 0;
+    state.grounded = false;
+    state.diving = false;
+    state.wallClimbing = false;
+    state.wallRunMode = 'none';
+    state.characterYaw = dampAngle(
+      state.characterYaw,
+      Math.atan2(-state.wallNormal.x, -state.wallNormal.z),
+      18,
+      dt,
+    );
   } else if (state.inWater) {
     // Realistic water sinking & underwater drag in Agargaon Lake
     state.vel.y -= PHYSICS.waterSinkGravity * dt;
@@ -712,8 +805,8 @@ export function stepPlayerSimulation(
     state.vel.y -= PHYSICS.gravity * dt;
 
     const pumpInput = moveFwd > 0.1 ? moveFwd : moveFwd < -0.1 ? moveFwd * 0.35 : 0.48;
-    state.vel.x += fwd.x * PHYSICS.swingPumpAccel * pumpInput * dt;
-    state.vel.z += fwd.z * PHYSICS.swingPumpAccel * pumpInput * dt;
+    state.vel.x += fwd.x * PHYSICS.swingPumpAccel * swingSpeedMult * pumpInput * dt;
+    state.vel.z += fwd.z * PHYSICS.swingPumpAccel * swingSpeedMult * pumpInput * dt;
 
     // Strong, silky-smooth A / D lateral steering while web-swinging!
     if (Math.abs(moveSide) > 0.04) {
@@ -803,8 +896,9 @@ export function stepPlayerSimulation(
     state.pos.y += state.vel.y * dt;
     state.pos.z += state.vel.z * dt;
   } else if (state.grounded) {
+    const sprintSpd = PHYSICS.sprintSpeed * (0.94 + 0.06 * swingSpeedMult);
     const targetSpeed =
-      (input.walk ? PHYSICS.walkSpeed : input.sprint ? PHYSICS.sprintSpeed : PHYSICS.runSpeed) *
+      (input.walk ? PHYSICS.walkSpeed : input.sprint ? sprintSpd : PHYSICS.runSpeed) *
       wishMag;
     const accel = 11.5;
     const blend = 1 - Math.exp(-accel * dt);
@@ -859,9 +953,10 @@ export function stepPlayerSimulation(
   }
 
   // Clamp peak speed
+  const peakAirSpeed = PHYSICS.maxAirSpeed * swingSpeedMult;
   const totalSpeed = vecLength(state.vel);
-  if (totalSpeed > PHYSICS.maxAirSpeed) {
-    const scale = PHYSICS.maxAirSpeed / totalSpeed;
+  if (totalSpeed > peakAirSpeed) {
+    const scale = peakAirSpeed / totalSpeed;
     state.vel.x *= scale;
     state.vel.y *= scale;
     state.vel.z *= scale;
@@ -870,7 +965,7 @@ export function stepPlayerSimulation(
   // Independent Character Facing (`state.characterYaw`):
   // - NEVER rotates while standing idle so mouse 360° orbit can freely view the hero's FRONT visor & chest emblem!
   // - Smoothly turns toward movement / swing / wall-run direction only when actively moving!
-  if (!inKnockback) {
+  if (!inKnockback && !state.wallClinging) {
     if (state.wallClimbing) {
       const targetCharYaw =
         state.wallRunMode === 'horizontal' && horizontalSpeed(state.vel) > 1
@@ -888,11 +983,13 @@ export function stepPlayerSimulation(
     }
   }
 
-  // Resolve Dhaka building / hollow rotated MRT station / MRT pier AABB collisions
+  // Resolve Dhaka building / hollow rotated MRT station / MRT pier AABB collisions + Wall-Cling detection
   const wasGrounded = state.grounded;
   let landedThisStep = false;
   let touchingWall = false;
+  let touchingClingWall = false;
   const r = PHYSICS.playerRadius;
+  const clingReach = 0.72;
 
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
@@ -913,6 +1010,69 @@ export function stepPlayerSimulation(
     const lx = hasRot ? relX * cosY - relZ * sinY : relX;
     const lz = hasRot ? relX * sinY + relZ * cosY : relZ;
 
+    // Wall-Cling Proximity Check (slightly outside AABB so holding Left Click near any building wall sticks cleanly!)
+    const nearWallForCling =
+      !state.swinging &&
+      !inKnockback &&
+      !inTrainCarry &&
+      !state.inWater &&
+      state.pos.y < b.height - 1.0 &&
+      state.pos.y + PHYSICS.playerHeight > baseY + 0.3 &&
+      Math.abs(lx) < halfW + clingReach &&
+      Math.abs(lz) < halfD + clingReach;
+
+    if (nearWallForCling && !(lx > -halfW && lx < halfW && lz > -halfD && lz < halfD)) {
+      const distLeft = Math.abs(lx - -halfW);
+      const distRight = Math.abs(halfW - lx);
+      const distFront = Math.abs(lz - -halfD);
+      const distBack = Math.abs(halfD - lz);
+      const minEdgeDist = Math.min(distLeft, distRight, distFront, distBack);
+
+      let lnx = 0;
+      let lnz = 0;
+      let snapLx = lx;
+      let snapLz = lz;
+      if (minEdgeDist === distLeft) {
+        lnx = -1;
+        snapLx = -halfW - 0.02;
+      } else if (minEdgeDist === distRight) {
+        lnx = 1;
+        snapLx = halfW + 0.02;
+      } else if (minEdgeDist === distFront) {
+        lnz = -1;
+        snapLz = -halfD - 0.02;
+      } else {
+        lnz = 1;
+        snapLz = halfD + 0.02;
+      }
+
+      const nx = hasRot ? lnx * cosY + lnz * sinY : lnx;
+      const nz = hasRot ? -lnx * sinY + lnz * cosY : lnz;
+      const facingWall = fwd.x * nx + fwd.z * nz < -0.22;
+
+      const movingAwayFromWall = state.vel.x * nx + state.vel.z * nz > 4.5;
+      if (!events.jumped && !movingAwayFromWall && (!state.grounded || state.pos.y > 0.85 || facingWall)) {
+        events.canWallCling = true;
+        if (input.stopHeld) {
+          touchingClingWall = true;
+          state.wallClinging = true;
+          state.wallClimbing = false;
+          state.wallRunMode = 'none';
+          state.grounded = false;
+          state.diving = false;
+          state.vel.x = 0;
+          state.vel.y = 0;
+          state.vel.z = 0;
+          state.wallNormal = { x: nx, y: 0, z: nz };
+          state.pos.x = b.x + (hasRot ? snapLx * cosY + snapLz * sinY : snapLx);
+          state.pos.z = b.z + (hasRot ? -snapLx * sinY + snapLz * cosY : snapLz);
+          state.pos.y = Math.max(state.pos.y, baseY + 0.55);
+          state.characterYaw = Math.atan2(-nx, -nz);
+          continue;
+        }
+      }
+    }
+
     if (lx > -halfW && lx < halfW && lz > -halfD && lz < halfD) {
       // Underside ceiling clamp when jumping up into an elevated slab (station canopy/concourse)
       if (baseY > 0 && state.pos.y < baseY && state.pos.y + PHYSICS.playerHeight > baseY + 0.05 && state.vel.y > 0) {
@@ -930,7 +1090,10 @@ export function stepPlayerSimulation(
         state.pos.y <= b.height + 0.8 &&
         state.vel.y <= 3.5;
       const isRoofLanding =
-        state.pos.y >= b.height - 2.8 && state.pos.y <= b.height + 0.8 && state.vel.y <= 2.2;
+        !state.wallClinging &&
+        state.pos.y >= b.height - 2.8 &&
+        state.pos.y <= b.height + 0.8 &&
+        state.vel.y <= 2.2;
 
       if (isPlatformStepUp || isRoofLanding) {
         const impact = Math.abs(state.vel.y);
@@ -939,6 +1102,7 @@ export function stepPlayerSimulation(
         state.grounded = true;
         state.inWater = false;
         state.wallClimbing = false;
+        state.wallClinging = false;
         state.wallRunMode = 'none';
         state.diving = false;
         if (!wasGrounded) {
@@ -948,7 +1112,7 @@ export function stepPlayerSimulation(
         continue;
       }
 
-      // Building side push-out + vertical/horizontal wall-run engagement (including MRT-6 flared piers!)
+      // Building side push-out + Wall-Cling + vertical/horizontal wall-run engagement (including MRT-6 flared piers!)
       if (state.pos.y < b.height - 1.2 && state.pos.y + PHYSICS.playerHeight > baseY + 0.2) {
         const penLeft = lx - -halfW;
         const penRight = halfW - lx;
@@ -985,12 +1149,33 @@ export function stepPlayerSimulation(
           state.vel.z -= nz * intoWall;
         }
 
+        const facingWall = fwd.x * nx + fwd.z * nz < -0.22;
+        const movingAway = state.vel.x * nx + state.vel.z * nz > 4.5;
+        if (!events.jumped && !movingAway && !state.swinging && !inKnockback && !inTrainCarry && !state.inWater) {
+          events.canWallCling = true;
+          if (input.stopHeld && (!state.grounded || state.pos.y > 0.85 || facingWall)) {
+            touchingClingWall = true;
+            state.wallClinging = true;
+            state.wallClimbing = false;
+            state.wallRunMode = 'none';
+            state.grounded = false;
+            state.diving = false;
+            state.vel.x = 0;
+            state.vel.y = 0;
+            state.vel.z = 0;
+            state.wallNormal = { x: nx, y: 0, z: nz };
+            state.characterYaw = Math.atan2(-nx, -nz);
+            continue;
+          }
+        }
+
         const wishIntoWall = wishX * nx + wishZ * nz;
         const tx = -nz;
         const tz = nx;
         const wishTangent = Math.abs(wishX * tx + wishZ * tz);
         const canWallRun =
           !state.swinging &&
+          !state.wallClinging &&
           !inKnockback &&
           !inTrainCarry &&
           state.pos.y < b.height - 1.5 &&
@@ -1014,6 +1199,10 @@ export function stepPlayerSimulation(
     }
   }
 
+  if (state.wallClinging && !touchingClingWall) {
+    state.wallClinging = false;
+  }
+
   // Mantle onto rooftop / viaduct deck smoothly if wall-running past the top edge
   if (state.wallClimbing && !touchingWall) {
     state.wallClimbing = false;
@@ -1024,7 +1213,7 @@ export function stepPlayerSimulation(
   }
 
   // Water Entry Detection (Agargaon / Taltola Lake) + Ground & Elevated MRT-6 Deck Check
-  if (!landedThisStep && !state.inWater && !inTrainCarry) {
+  if (!landedThisStep && !state.inWater && !inTrainCarry && !state.wallClinging) {
     const overWater = isInsideWater(state.pos.x, state.pos.z);
     if (overWater && state.pos.y <= PHYSICS.waterSurfaceY && state.vel.y <= 0.5 && !state.swinging) {
       // Splash right through the water surface and sink realistically!
@@ -1091,17 +1280,18 @@ export function stepPlayerSimulation(
     }
   }
 
-  // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + 2–3s SUPERHERO TRAIN-STOPPING POWER ---
+  // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + 2-3s STOPPING + FORWARD PUSHING ---
   const stopHeld =
     Boolean(input.stopHeld) &&
     !inKnockback &&
     !inTrainCarry &&
     !state.swinging &&
     !state.wallClimbing &&
+    !state.wallClinging &&
     !state.inWater;
   let brakedTarget = false;
 
-  if (!inTrainCarry && trains.length > 0 && state.pos.y >= 11.5 && state.pos.y <= 24.5) {
+  if (!inTrainCarry && !state.wallClinging && trains.length > 0 && state.pos.y >= 11.5 && state.pos.y <= 24.5) {
     for (let i = 0; i < trains.length; i++) {
       const tr = trains[i];
       const dx = state.pos.x - tr.x;
@@ -1110,10 +1300,25 @@ export function stepPlayerSimulation(
       const hitHalfX = tr.halfW + r * 0.78;
       const hitHalfZ = tr.halfL + r * 0.78;
 
+      // Exact diagonal corridor-aligned local frame for the 104m 6-coach MRT-6 train!
+      const rawFx = tr.dirX ?? 0;
+      const rawFz = tr.dirZ ?? tr.dir;
+      const fLen = Math.max(0.0001, Math.hypot(rawFx, rawFz));
+      const ux = rawFx / fLen;
+      const uz = rawFz / fLen;
+      const rx = uz;
+      const rz = -ux;
+
+      const localFwd = dx * ux + dz * uz;
+      const localRight = dx * rx + dz * rz;
+      const aheadDist = localFwd - tr.halfL;
+      const noseX = tr.x + ux * tr.halfL;
+      const noseZ = tr.z + uz * tr.halfL;
+
       // 1. Safe Landing & Riding on Top of the 6-Coach Metro Train Roof!
       if (
-        Math.abs(dx) < hitHalfX &&
-        Math.abs(dz) < hitHalfZ &&
+        Math.abs(localRight) < hitHalfX &&
+        Math.abs(localFwd) < hitHalfZ &&
         state.pos.y >= roofY - 1.5 &&
         state.pos.y <= roofY + 1.1 &&
         state.vel.y <= 2.6
@@ -1135,69 +1340,81 @@ export function stepPlayerSimulation(
       }
 
       // 2. Check if standing on the tracks in front of an oncoming OR stopped Metro Train
-      const frontNoseZ = tr.z + tr.dir * tr.halfL;
-      const aheadDist = (state.pos.z - frontNoseZ) * tr.dir;
-      const onTrackLevel = state.pos.y >= tr.y - 1.4 && state.pos.y < roofY - 0.55;
+      const onTrackLevel = state.pos.y >= tr.y - 2.0 && state.pos.y < roofY + 0.15;
 
       if (
         onTrackLevel &&
-        Math.abs(dx) < tr.halfW + r + 1.8 &&
-        aheadDist > -3.2 &&
-        aheadDist < 26
+        Math.abs(localRight) < tr.halfW + r + 2.6 &&
+        aheadDist > -4.8 &&
+        aheadDist < 28
       ) {
-        if (tr.speed > 0.3) {
+        if (tr.speed > 0.3 || aheadDist < 9.5) {
           events.canBraceTargetKind = 'train';
         }
 
-        if (stopHeld && (tr.speed > 0.1 || aheadDist < 8.5)) {
-          // CASE A: SUPERHERO TRAIN-STOPPING POWER!
-          // Smooth 2-3s deceleration, strict anti-clipping outside front bumper, hold-to-keep-stopped!
+        if (stopHeld && (tr.speed > 0.1 || aheadDist < 10.5)) {
+          // CASE A: 100% RELIABLE DIAGONAL-CORRIDOR TRAIN STOPPING + FORWARD PUSHING!
+          // Zero clipping, zero HP loss, 2-3s smooth stop to 0 km/h, hold indefinitely, push with W/ArrowUp!
           brakedTarget = true;
           state.stoppingActive = true;
           state.stoppingTargetKind = 'train';
-          state.stoppingIntensity = tr.speed > 0.3 ? Math.min(1, 0.42 + tr.speed / 38) : 0.28;
-          state.vel.x *= Math.exp(-12 * dt);
-          state.vel.z *= Math.exp(-12 * dt);
+          state.stoppingIntensity = tr.speed > 0.3 ? Math.min(1, 0.45 + tr.speed / 38) : 0.32;
+          state.vel.x *= Math.exp(-14 * dt);
+          state.vel.z *= Math.exp(-14 * dt);
           state.vel.y = 0;
           state.pos.y = Math.max(state.pos.y, 14.2);
           state.grounded = true;
 
-          // Center smoothly in front of the cab and face directly into the Metro nose
-          state.pos.x += (tr.x - state.pos.x) * Math.min(1, dt * 5.5);
-          state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+          // Smoothly center hero onto the track centerline in front of the diagonal nose
+          const newLocalRight = localRight * Math.exp(-7.5 * dt);
+          let newLocalFwd = localFwd;
+          const minStandDist = r + 0.58;
 
-          // Strict anti-clipping front-bumper lock while sliding back heroically under momentum
-          const minStandDist = r + 0.55; // 1.80m outside front nose -> ZERO clipping!
-          if (tr.speed > 0.3 && aheadDist < 8.0) {
-            state.pos.z += tr.dir * Math.min(tr.speed * 0.45, 16) * dt;
+          if (tr.speed > 0.3 && aheadDist < 8.5) {
+            // Heroic slide-back while absorbing train momentum over 2-3s
+            newLocalFwd += Math.min(tr.speed * 0.44, 15.5) * dt;
           }
-          const updatedAhead = (state.pos.z - frontNoseZ) * tr.dir;
-          if (updatedAhead < minStandDist) {
-            state.pos.z = frontNoseZ + tr.dir * minStandDist;
+          if (newLocalFwd < tr.halfL + minStandDist) {
+            newLocalFwd = tr.halfL + minStandDist;
           }
 
-          state.cameraTrauma = Math.max(state.cameraTrauma, 0.22 * state.stoppingIntensity);
+          // Forward Pushing: Hold Left Click + Press W / ArrowUp once stopped (or nearly stopped)!
+          const isPushing = tr.speed <= 0.45 && moveFwd > 0.2;
+          if (isPushing) {
+            const pushSignZ = uz >= 0 ? -1 : 1;
+            events.pushVelZ = pushSignZ * pushSpeedMs;
+            state.pushingActive = true;
+            state.stoppingIntensity = 0.92;
+            // Keep Spider-Man locked snugly against the front bumper while pushing forward
+            newLocalFwd = Math.min(newLocalFwd, tr.halfL + minStandDist + 0.35) - pushSpeedMs * dt;
+          }
+
+          state.pos.x = tr.x + ux * newLocalFwd + rx * newLocalRight;
+          state.pos.z = tr.z + uz * newLocalFwd + rz * newLocalRight;
+          state.characterYaw = Math.atan2(-ux, -uz);
+
+          state.cameraTrauma = Math.max(state.cameraTrauma, (isPushing ? 0.18 : 0.22) * state.stoppingIntensity);
           events.brakingTargetKind = 'train';
           events.brakingTargetId = tr.id;
-          // Progressive 2-3 second deceleration from 38-41 m/s to 0 km/h!
-          events.brakingDecel = Math.max(13.5, tr.speed * 0.48);
+          events.brakingDecel = Math.max(14.5, tr.speed * 0.5) * brakePowerMult;
           events.brakingHoldStopped = true;
           break;
         }
       }
 
       // 3. Unblocked Solid Collision with Metro Train Hull (Case B Two-Stage Impact OR Side Push-Out!)
-      const frontBumperHit = tr.speed > 5.0 && aheadDist > -5.5 && aheadDist <= r + 0.35;
-      if (onTrackLevel && Math.abs(dx) < hitHalfX && (Math.abs(dz) < hitHalfZ || frontBumperHit)) {
-        const sideSign: -1 | 1 = dx >= 0 ? 1 : -1;
+      const frontBumperHit = tr.speed > 5.0 && aheadDist > -5.5 && aheadDist <= r + 0.4;
+      if (onTrackLevel && Math.abs(localRight) < hitHalfX && (Math.abs(localFwd) < hitHalfZ || frontBumperHit)) {
+        const sideSign: -1 | 1 = localRight >= 0 ? 1 : -1;
         if (tr.speed > 5.0 && state.knockbackTimer <= 0) {
           if (aheadDist > -5.5) {
-            // CASE B — STAGE 1 (1.25s): Solidly pin & carry Spider-Man strictly outside front nose bumper!
+            // CASE B — STAGE 1 (1.25s): Solidly pin & carry Spider-Man strictly outside diagonal front nose!
             state.trainCarryTimer = 1.25;
             state.trainCarryId = tr.id;
             state.trainCarrySide = sideSign;
-            state.pos.z = frontNoseZ + tr.dir * (r + 0.42);
-            state.pos.x = tr.x + sideSign * Math.min(0.55, tr.halfW * 0.3);
+            const sideOffset = sideSign * Math.min(0.55, tr.halfW * 0.3);
+            state.pos.x = noseX + ux * (r + 0.48) + rx * sideOffset;
+            state.pos.z = noseZ + uz * (r + 0.48) + rz * sideOffset;
             state.pos.y = Math.max(14.65, tr.y + 0.42);
             state.vel.x = tr.vx;
             state.vel.y = 0;
@@ -1208,19 +1425,21 @@ export function stepPlayerSimulation(
             state.diving = false;
             state.wallClimbing = false;
             state.wallRunMode = 'none';
-            state.characterYaw = Math.atan2(tr.x - state.pos.x, frontNoseZ - state.pos.z);
+            state.characterYaw = Math.atan2(-ux, -uz);
             state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.48);
             state.squashY = 0.78;
             events.trainCarryHit = true;
             events.trainCarryActive = true;
+            applyGradualDamage(state, events, 14, 'Struck by Dhaka Metro Rail (MRT-6)', 1.25);
             break;
           } else {
-            // Side swipe against passing coaches: clean immediate knockback outside hull
+            // Side swipe against passing coaches: clean immediate knockback outside hull + gradual HP damage
             const knockSpeed = Math.min(28, Math.max(13, tr.speed * 0.72));
-            state.vel.x = sideSign * knockSpeed * 0.85 + tr.vx * 0.3;
-            state.vel.z = tr.dir * knockSpeed * 0.52;
+            state.vel.x = rx * sideSign * knockSpeed * 0.85 + ux * knockSpeed * 0.48;
+            state.vel.z = rz * sideSign * knockSpeed * 0.85 + uz * knockSpeed * 0.48;
             state.vel.y = 11.5;
-            state.pos.x = tr.x + sideSign * (hitHalfX + 0.65);
+            state.pos.x = tr.x + ux * localFwd + rx * sideSign * (hitHalfX + 0.7);
+            state.pos.z = tr.z + uz * localFwd + rz * sideSign * (hitHalfX + 0.7);
             state.pos.y = Math.max(state.pos.y, 14.7);
             state.grounded = false;
             state.swinging = false;
@@ -1235,29 +1454,35 @@ export function stepPlayerSimulation(
             state.squashY = 0.74;
             events.trainHit = true;
             events.trainHitStrength = 0.8;
+            applyGradualDamage(state, events, 12, 'Clipped by Dhaka Metro Rail (MRT-6)', 1.15);
             break;
           }
         } else {
-          // Stationary or slow train: solid AABB push-out so hero can NEVER clip through!
-          const penX = hitHalfX - Math.abs(dx);
-          const penZ = hitHalfZ - Math.abs(dz);
-          if (penX < penZ) {
-            state.pos.x = tr.x + sideSign * hitHalfX;
-            state.vel.x = 0;
+          // Stationary or slow train: solid corridor-aligned push-out so hero can NEVER clip through!
+          const penRight = hitHalfX - Math.abs(localRight);
+          const penFwd = hitHalfZ - Math.abs(localFwd);
+          if (penRight < penFwd) {
+            const clampedRight = sideSign * hitHalfX;
+            state.pos.x = tr.x + ux * localFwd + rx * clampedRight;
+            state.pos.z = tr.z + uz * localFwd + rz * clampedRight;
           } else {
-            const zSign = dz >= 0 ? 1 : -1;
-            state.pos.z = tr.z + zSign * hitHalfZ;
-            state.vel.z = 0;
+            const fwdSign = localFwd >= 0 ? 1 : -1;
+            const clampedFwd = fwdSign * hitHalfZ;
+            state.pos.x = tr.x + ux * clampedFwd + rx * localRight;
+            state.pos.z = tr.z + uz * clampedFwd + rz * localRight;
           }
+          state.vel.x *= 0.25;
+          state.vel.z *= 0.25;
         }
       }
     }
   }
 
-  // --- REALISTIC MOVING VEHICLE COLLISION + HOLD-TO-STOP VEHICLE POWER ---
+  // --- REALISTIC MOVING VEHICLE COLLISION + HOLD-TO-STOP + FORWARD PUSHING ---
   if (
     !brakedTarget &&
     !inTrainCarry &&
+    !state.wallClinging &&
     vehicles.length > 0 &&
     state.pos.y < 4.2 &&
     state.pos.y >= -0.4 &&
@@ -1271,51 +1496,72 @@ export function stepPlayerSimulation(
       const hitHalfZ = v.halfL + PHYSICS.playerRadius * 0.72;
 
       const norm = Math.max(0.01, Math.hypot(v.vx, v.vz));
-      const travelX = v.speed > 0.1 ? v.vx / norm : 0;
-      const travelZ = v.speed > 0.1 ? v.vz / norm : dz >= 0 ? 1 : -1;
-      const aheadDot = dx * travelX + dz * travelZ - v.halfL;
+      const rawFx = v.dirX !== undefined ? v.dirX : v.speed > 0.1 ? v.vx / norm : 0;
+      const rawFz = v.dirZ !== undefined ? v.dirZ : v.speed > 0.1 ? v.vz / norm : dz >= 0 ? 1 : -1;
+      const fLen = Math.max(0.0001, Math.hypot(rawFx, rawFz));
+      const ux = rawFx / fLen;
+      const uz = rawFz / fLen;
+      const rx = uz;
+      const rz = -ux;
 
-      // Check if standing in front of an oncoming OR stopped Dhaka bus/car/CNG
+      const localFwd = dx * ux + dz * uz;
+      const localRight = dx * rx + dz * rz;
+      const aheadDot = localFwd - v.halfL;
+
+      // Check if standing in front of an oncoming OR stopped Dhaka bus/car/CNG/rickshaw
       if (
-        Math.abs(dx) < v.halfW + r + 1.4 &&
-        aheadDot > -1.8 &&
-        aheadDot < 18 &&
-        state.pos.y < v.halfH * 2 + 0.6
+        Math.abs(localRight) < v.halfW + r + 1.6 &&
+        aheadDot > -2.2 &&
+        aheadDot < 19 &&
+        state.pos.y < v.halfH * 2 + 0.65
       ) {
-        if (v.speed > 0.4 && events.canBraceTargetKind === 'none') {
+        if ((v.speed > 0.4 || aheadDot < 6.5) && events.canBraceTargetKind === 'none') {
           events.canBraceTargetKind = 'vehicle';
         }
-        if (stopHeld && (v.speed > 0.1 || aheadDot < 6.0)) {
+        if (stopHeld && (v.speed > 0.1 || aheadDot < 7.2)) {
           brakedTarget = true;
           state.stoppingActive = true;
           state.stoppingTargetKind = 'vehicle';
-          state.stoppingIntensity = v.speed > 0.3 ? Math.min(1, 0.35 + v.speed / 18) : 0.22;
-          state.vel.x *= Math.exp(-12 * dt);
-          state.vel.z *= Math.exp(-12 * dt);
-          state.characterYaw = Math.atan2(v.x - state.pos.x, v.z - state.pos.z);
+          state.stoppingIntensity = v.speed > 0.3 ? Math.min(1, 0.38 + v.speed / 18) : 0.25;
+          state.vel.x *= Math.exp(-13 * dt);
+          state.vel.z *= Math.exp(-13 * dt);
+          state.characterYaw = Math.atan2(-ux, -uz);
 
-          const minDist = r + 0.35;
-          if (aheadDot < minDist) {
-            state.pos.x = v.x + travelX * (v.halfL + minDist);
-            state.pos.z = v.z + travelZ * (v.halfL + minDist);
+          const minDist = r + 0.38;
+          let newLocalFwd = Math.max(localFwd, v.halfL + minDist);
+          const newLocalRight = localRight * Math.exp(-7 * dt);
+
+          // Push stopped car/bus/CNG forward along Begum Rokeya Sarani when holding Left Click + W/ArrowUp!
+          const isPushing = v.speed <= 0.45 && moveFwd > 0.2;
+          if (isPushing) {
+            const vehPushSpeed = pushSpeedMs * 1.18;
+            const pushSignZ = uz >= 0 ? -1 : 1;
+            events.pushVelZ = pushSignZ * vehPushSpeed;
+            state.pushingActive = true;
+            state.stoppingIntensity = 0.85;
+            newLocalFwd = Math.min(newLocalFwd, v.halfL + minDist + 0.28) - vehPushSpeed * dt;
           }
+
+          state.pos.x = v.x + ux * newLocalFwd + rx * newLocalRight;
+          state.pos.z = v.z + uz * newLocalFwd + rz * newLocalRight;
 
           state.cameraTrauma = Math.max(state.cameraTrauma, 0.12 * state.stoppingIntensity);
           events.brakingTargetKind = 'vehicle';
           events.brakingTargetId = v.id;
-          // Smooth 0.8-1.2s braking + hold-to-keep-stopped!
-          events.brakingDecel = Math.max(12.5, v.speed * 0.95);
+          events.brakingDecel = Math.max(13, v.speed * 0.95) * brakePowerMult;
           events.brakingHoldStopped = true;
           break;
         }
       }
 
-      if (Math.abs(dx) < hitHalfX && Math.abs(dz) < hitHalfZ && state.pos.y < v.halfH * 2 + 0.45) {
+      if (Math.abs(localRight) < hitHalfX && Math.abs(localFwd) < hitHalfZ && state.pos.y < v.halfH * 2 + 0.45) {
         if (v.speed <= 0.4) {
           // Stopped vehicle: solid push-out instead of knockback
-          const sideSign = dx >= 0 ? 1 : -1;
-          state.pos.x = v.x + sideSign * hitHalfX;
-          state.vel.x = 0;
+          const sideSign = localRight >= 0 ? 1 : -1;
+          state.pos.x = v.x + ux * localFwd + rx * sideSign * hitHalfX;
+          state.pos.z = v.z + uz * localFwd + rz * sideSign * hitHalfX;
+          state.vel.x *= 0.2;
+          state.vel.z *= 0.2;
           continue;
         }
 
@@ -1331,13 +1577,26 @@ export function stepPlayerSimulation(
                   ? 0.78
                   : 0.65; // rickshaw gentle bump
 
+        const damageAmt =
+          v.kind === 'bus' ? 8 : v.kind === 'car' ? 6 : v.kind === 'cng' ? 6 : 5;
+        const vehLabel =
+          v.kind === 'bus'
+            ? 'Dhaka City Bus'
+            : v.kind === 'car'
+              ? 'Speeding Car'
+              : v.kind === 'cng'
+                ? 'Dhaka CNG Auto'
+                : v.kind === 'bike'
+                  ? 'Motorbike'
+                  : 'Dhaka Rickshaw';
+
         const vehSpeed = Math.max(2, v.speed);
         const knockSpeed = Math.min(25, Math.max(6.5, vehSpeed * 1.08 * massFactor));
 
         // Lateral deflection away from vehicle centerline so player doesn't get trapped underneath
-        const sideSign = dx >= 0 ? 1 : -1;
-        const pushX = travelX * 0.78 + sideSign * 0.55;
-        const pushZ = travelZ * 0.78 + (dz >= 0 ? 0.15 : -0.15);
+        const sideSign = localRight >= 0 ? 1 : -1;
+        const pushX = ux * 0.78 + rx * sideSign * 0.55;
+        const pushZ = uz * 0.78 + rz * sideSign * 0.55;
         const pushNorm = Math.max(0.01, Math.hypot(pushX, pushZ));
 
         state.vel.x = (pushX / pushNorm) * knockSpeed;
@@ -1345,7 +1604,8 @@ export function stepPlayerSimulation(
         state.vel.y = Math.min(10.5, 4.2 + knockSpeed * 0.26);
 
         // Push outside vehicle hull immediately
-        state.pos.x = v.x + sideSign * (hitHalfX + 0.35);
+        state.pos.x = v.x + ux * localFwd + rx * sideSign * (hitHalfX + 0.35);
+        state.pos.z = v.z + uz * localFwd + rz * sideSign * (hitHalfX + 0.35);
         state.pos.y = Math.max(state.pos.y, 0.35);
         state.grounded = false;
         state.swinging = false;
@@ -1363,13 +1623,14 @@ export function stepPlayerSimulation(
 
         events.vehicleHit = true;
         events.vehicleHitStrength = strengthNorm;
+        applyGradualDamage(state, events, damageAmt, `Hit by ${vehLabel}`, 0.85);
         break;
       }
     }
   }
 
   // Allow ready-brace stance visual when holding Left Click while grounded even before contact
-  if (!brakedTarget && stopHeld && state.grounded) {
+  if (!brakedTarget && stopHeld && state.grounded && !state.wallClinging) {
     state.stoppingActive = true;
     state.stoppingTargetKind = 'none';
     state.stoppingIntensity = 0.15;

@@ -2,17 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ALL_METRO_STATIONS, getUnlockedStations } from './courses.ts';
 import {
+  ABILITY_UPGRADE_COSTS,
+  MAX_ABILITY_LEVEL,
   UNLOCK_MILESTONES,
   addXpAndCoins,
   canPurchaseSkin,
+  canUpgradeAbility,
   computeLevelFromXp,
   createProgressFromXp,
   equipSkin,
+  getAbilityStats,
+  getAbilityUpgradeCost,
+  getAvailableSkillPoints,
   getBoundaryLockNotice,
   getNextMilestone,
   getUnlockedRadiusM,
   getXpForNextLevel,
   purchaseSkin,
+  upgradeAbility,
 } from './progression.ts';
 import { HERO_SKINS } from './skins.ts';
 
@@ -107,3 +114,41 @@ test('5-skin Coin Shop enforces exact 0 / 500 / 1000 / 1500 / 2000 coin progress
   const backToDefault = equipSkin(bought.progress, 'skyline-runner');
   assert.equal(backToDefault.equippedSkinId, 'skyline-runner');
 });
+
+test('v5.0 Spider-Man Ability Upgrade system scales Max HP, Melee, Web-Trap, and Strength via Skill Points or Coins', () => {
+  let progress = createProgressFromXp(500); // Level 5 -> 5 Skill Points
+  assert.equal(getAvailableSkillPoints(progress), 5);
+  const baseStats = getAbilityStats(progress.abilities);
+  assert.equal(baseStats.maxHp, 100);
+
+  // Upgrade Max Health 4 times using Skill Points -> reaches Lv 5 (250 HP)
+  for (let i = 0; i < 4; i++) {
+    const res = upgradeAbility(progress, 'maxHealth', true);
+    assert.equal(res.upgraded, true);
+    assert.equal(res.usedSkillPoint, true);
+    progress = res.progress;
+  }
+  assert.equal(progress.abilities.maxHealth, MAX_ABILITY_LEVEL);
+  assert.equal(getAvailableSkillPoints(progress), 1);
+  assert.equal(getAbilityStats(progress.abilities).maxHp, 250);
+
+  // Cannot upgrade beyond Max Level 5
+  const overMax = upgradeAbility(progress, 'maxHealth', true);
+  assert.equal(overMax.upgraded, false);
+
+  // Upgrade Melee Power using Coins (cost from Lv 1->2 via getAbilityUpgradeCost(1))
+  const lv1Cost = getAbilityUpgradeCost(1);
+  progress = addXpAndCoins(progress, 0, lv1Cost + 100);
+  assert.equal(canUpgradeAbility(progress, 'meleePower', false), true);
+  assert.equal(canUpgradeAbility(progress, 'meleePower', true), true);
+  const coinUpgrade = upgradeAbility(progress, 'meleePower', false);
+  assert.equal(coinUpgrade.upgraded, true);
+  assert.equal(coinUpgrade.usedSkillPoint, false);
+  assert.equal(coinUpgrade.progress.abilities.meleePower, 2);
+  assert.equal(coinUpgrade.progress.coins, 100);
+  assert.ok(
+    getAbilityStats(coinUpgrade.progress.abilities).meleeDamage > baseStats.meleeDamage,
+    'Upgraded meleePower must increase meleeDamage',
+  );
+});
+

@@ -1791,40 +1791,176 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       rAnkleX = 0;
       lAnkleZ = 0;
       rAnkleZ = 0;
+    } else if (state.meleeAnimTimer > 0 && state.meleeComboStep > 0) {
+      // Dynamic 3-Hit Martial Arts Melee Combo + Aerial Uppercut!
+      const step = state.meleeComboStep;
+      const p = 1 - Math.min(1, state.meleeAnimTimer / 0.34);
+      const snap = Math.sin(p * Math.PI);
+      if (step === 1) {
+        // Left Jab
+        bodyPitch = 0.22 * snap;
+        torsoYaw = -0.62 * snap;
+        hipsY = 0.89;
+        lShoulderX = -1.78 * snap;
+        lShoulderZ = -0.15;
+        lElbowX = -0.12;
+        rShoulderX = -0.55;
+        rShoulderZ = 0.38;
+        rElbowX = -1.45;
+        lHipX = -0.35;
+        rHipX = 0.25;
+        lKneeX = 0.55;
+        rKneeX = 0.35;
+        headYaw = 0.45 * snap;
+      } else if (step === 2) {
+        // Heavy Right Cross / Hook
+        bodyPitch = 0.26 * snap;
+        torsoYaw = 0.78 * snap;
+        hipsY = 0.87;
+        rShoulderX = -1.65 * snap;
+        rShoulderZ = 0.42 * snap;
+        rElbowX = -0.68 * snap;
+        lShoulderX = -0.45;
+        lShoulderZ = -0.45;
+        lElbowX = -1.5;
+        lHipX = 0.22;
+        rHipX = -0.42;
+        lKneeX = 0.35;
+        rKneeX = 0.62;
+        headYaw = -0.5 * snap;
+      } else if (step === 3) {
+        // Acrobatic Spinning Roundhouse Kick Finisher!
+        bodyPitch = -0.22 * snap;
+        bodyRoll = -0.55 * snap;
+        torsoYaw = 1.15 * snap;
+        hipsY = 0.96;
+        rHipX = -1.68 * snap;
+        rHipZ = 0.48 * snap;
+        rKneeX = 0.14;
+        lHipX = 0.12;
+        lKneeX = 0.28;
+        lShoulderX = -0.75;
+        lShoulderZ = -0.82;
+        rShoulderX = 0.65;
+        rShoulderZ = 0.72;
+        lElbowX = -0.85;
+        rElbowX = -0.85;
+        headYaw = -0.65 * snap;
+      } else {
+        // Aerial Uppercut Smash!
+        bodyPitch = -0.28 * snap;
+        torsoYaw = 0.58 * snap;
+        hipsY = 1.02;
+        rShoulderX = -2.65 * snap;
+        rShoulderZ = 0.2;
+        rElbowX = -0.35;
+        lShoulderX = 0.6;
+        lShoulderZ = -0.55;
+        lElbowX = -0.95;
+        lHipX = -0.95;
+        rHipX = -0.28;
+        lKneeX = 1.38;
+        rKneeX = 0.65;
+        headPitch = -0.32;
+      }
+    } else if (state.webShootAnimTimer > 0) {
+      // Crisp Right-Click Web-Shooter Blast Thrust!
+      const p = 1 - Math.min(1, state.webShootAnimTimer / 0.28);
+      const snap = Math.sin(p * Math.PI);
+      bodyPitch = 0.14 * snap;
+      torsoYaw = -0.34 * snap;
+      hipsY = state.grounded ? 0.9 : 0.96;
+      rShoulderX = -1.62;
+      rShoulderZ = 0.12;
+      rElbowX = -0.08;
+      lShoulderX = 0.42;
+      lShoulderZ = -0.45;
+      lElbowX = -0.88;
+      lHipX = -0.32;
+      rHipX = 0.18;
+      lKneeX = 0.52;
+      rKneeX = 0.34;
+      headYaw = 0.24 * snap;
+    } else if (state.wallClinging) {
+      // Iconic Spider-Man Wall-Cling Crouch: palms & soles stuck firmly flat against building facade!
+      const breath = Math.sin(simTime * 2.4) * 0.025;
+      bodyPitch = 0.26 + breath;
+      hipsY = 0.86;
+      torsoPitch = 0.12;
+      lShoulderX = -1.95;
+      rShoulderX = -1.95;
+      lShoulderZ = -0.58;
+      rShoulderZ = 0.58;
+      lElbowX = -0.78;
+      rElbowX = -0.78;
+      lElbowZ = 0.28;
+      rElbowZ = -0.28;
+      lHipX = -1.16;
+      rHipX = -1.16;
+      lHipZ = -0.42;
+      rHipZ = 0.42;
+      lKneeX = 1.64;
+      rKneeX = 1.64;
+      lAnkleX = -0.42;
+      rAnkleX = -0.42;
+      headPitch = -0.44;
     } else if (state.stoppingActive) {
-      // HEROIC TRAIN / VEHICLE STOPPING BRACE STANCE (Hold Left Click!)
-      // Deep planted split stance, leaning back against momentum, BOTH arms thrust straight forward!
+      // HEROIC TRAIN / VEHICLE STOPPING BRACE OR FORWARD PUSHING STANCE (Hold Left Click [+ W/Up]!)
       const strain = state.stoppingIntensity;
       const tremor = strain > 0.05 ? Math.sin(simTime * 52) * 0.025 * strain : 0;
-      bodyPitch = -0.14 - strain * 0.12 + tremor;
-      bodyRoll = tremor * 0.8;
-      hipsY = 0.79 - strain * 0.06;
-      torsoPitch = 0.16 + strain * 0.08;
+      if (state.pushingActive) {
+        // Powerful forward-leaning superhero heave driving legs forward!
+        const heave = Math.sin(simTime * 10.5);
+        bodyPitch = 0.48 + tremor;
+        bodyRoll = heave * 0.05;
+        hipsY = 0.78 + Math.abs(heave) * 0.03;
+        torsoPitch = 0.14;
+        lShoulderX = -1.72;
+        rShoulderX = -1.72;
+        lShoulderZ = -0.18;
+        rShoulderZ = 0.18;
+        lElbowX = -0.22;
+        rElbowX = -0.22;
+        lHipX = -0.35 + heave * 0.48;
+        rHipX = -0.35 - heave * 0.48;
+        lHipZ = -0.14;
+        rHipZ = 0.14;
+        lKneeX = 0.82 + Math.max(0, -heave) * 0.45;
+        rKneeX = 0.82 + Math.max(0, heave) * 0.45;
+        lAnkleX = -0.35;
+        rAnkleX = -0.35;
+        headPitch = -0.28;
+      } else {
+        bodyPitch = -0.14 - strain * 0.12 + tremor;
+        bodyRoll = tremor * 0.8;
+        hipsY = 0.79 - strain * 0.06;
+        torsoPitch = 0.16 + strain * 0.08;
 
-      // Both arms & gloved palms thrust straight forward to absorb oncoming Metro train / bus impact
-      lShoulderX = -1.52 + tremor * 1.4;
-      rShoulderX = -1.52 - tremor * 1.4;
-      lShoulderZ = -0.14;
-      rShoulderZ = 0.14;
-      lElbowX = -0.16 - strain * 0.12;
-      rElbowX = -0.16 - strain * 0.12;
-      lElbowZ = 0.08;
-      rElbowZ = -0.08;
+        // Both arms & gloved palms thrust straight forward to absorb oncoming Metro train / bus impact
+        lShoulderX = -1.52 + tremor * 1.4;
+        rShoulderX = -1.52 - tremor * 1.4;
+        lShoulderZ = -0.14;
+        rShoulderZ = 0.14;
+        lElbowX = -0.16 - strain * 0.12;
+        rElbowX = -0.16 - strain * 0.12;
+        lElbowZ = 0.08;
+        rElbowZ = -0.08;
 
-      // Wide, power-planted split leg stance gripping viaduct/asphalt
-      lHipX = -0.58 - strain * 0.12;
-      rHipX = 0.34 + strain * 0.10;
-      lHipZ = -0.16;
-      rHipZ = 0.16;
-      lKneeX = 0.96 + strain * 0.18;
-      rKneeX = 0.44 + strain * 0.12;
-      lAnkleX = -0.38;
-      rAnkleX = -0.52;
-      lAnkleZ = 0.16;
-      rAnkleZ = -0.16;
-      lAnkleY = -0.18;
-      rAnkleY = 0.24;
-      headPitch = 0.10;
+        // Wide, power-planted split leg stance gripping viaduct/asphalt
+        lHipX = -0.58 - strain * 0.12;
+        rHipX = 0.34 + strain * 0.10;
+        lHipZ = -0.16;
+        rHipZ = 0.16;
+        lKneeX = 0.96 + strain * 0.18;
+        rKneeX = 0.44 + strain * 0.12;
+        lAnkleX = -0.38;
+        rAnkleX = -0.52;
+        lAnkleZ = 0.16;
+        rAnkleZ = -0.16;
+        lAnkleY = -0.18;
+        rAnkleY = 0.24;
+        headPitch = 0.10;
+      }
     } else if (state.inWater) {
       const swim = Math.sin(simTime * 4.6);
       bodyPitch = 0.25 + swim * 0.08;

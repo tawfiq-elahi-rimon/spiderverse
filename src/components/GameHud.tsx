@@ -3,9 +3,13 @@ import {
   Coins,
   Compass,
   Flag,
+  Heart,
   Map as MapIcon,
   Pause,
   RotateCcw,
+  Shield,
+  Skull,
+  Sparkles,
   Sun,
   Trash2,
   Volume2,
@@ -24,6 +28,8 @@ interface GameHudProps {
   quotaExceeded: boolean;
   onPause: () => void;
   onOpenZones: () => void;
+  onOpenAbilities: () => void;
+  onTriggerBoss: () => void;
   onOpenFullMap: () => void;
   onRestart: () => void;
   onCycleSky: () => void;
@@ -42,6 +48,8 @@ export function GameHud({
   quotaExceeded,
   onPause,
   onOpenZones,
+  onOpenAbilities,
+  onTriggerBoss,
   onOpenFullMap,
   onRestart,
   onCycleSky,
@@ -67,8 +75,31 @@ export function GameHud({
     hud.checkpointScreenX !== null &&
     hud.checkpointScreenY !== null;
 
+  const hpPct = hud.maxHp > 0 ? Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100)) : 0;
+  const hpBarColor =
+    hpPct > 55
+      ? 'from-emerald-400 to-emerald-500'
+      : hpPct > 25
+        ? 'from-amber-400 to-orange-500'
+        : 'from-rose-500 to-red-600';
+
+  const bossHpPct =
+    hud.bossMaxHp > 0 ? Math.max(0, Math.min(100, (hud.bossHp / hud.bossMaxHp) * 100)) : 0;
+  const webReadyPct = Math.round((1 - Math.max(0, Math.min(1, hud.webBlastCooldownNorm))) * 100);
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
+      {/* Subtle Crimson Damage Vignette on HP Loss */}
+      {hud.damageFlash > 0.01 && (
+        <div
+          style={{
+            opacity: Math.min(0.85, hud.damageFlash * 0.85),
+            boxShadow: 'inset 0 0 110px 38px rgba(220, 38, 38, 0.72)',
+          }}
+          className="fixed inset-0 pointer-events-none transition-opacity duration-75"
+        />
+      )}
+
       {/* Subtle 3D Web-Swing Anchor Target Diamond */}
       {showAnchorReticle && (
         <div
@@ -101,10 +132,45 @@ export function GameHud({
         </div>
       )}
 
+      {/* Overhead Enemy HP Bars & Off-Screen Edge Indicators (Dr. Doom & Latverian Witches) */}
+      {hud.bossIndicators.map((ind) => {
+        const indPct = ind.maxHp > 0 ? Math.max(0, Math.min(100, (ind.hp / ind.maxHp) * 100)) : 0;
+        return (
+          <div
+            key={ind.id}
+            style={{
+              left: `${Math.min(92, Math.max(8, ind.screenX))}%`,
+              top: `${Math.min(84, Math.max(16, ind.screenY))}%`,
+            }}
+            className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none"
+          >
+            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#070b14]/90 border border-white/15 text-[9px] font-mono font-bold tracking-wider text-white whitespace-nowrap shadow">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: ind.color }}
+              />
+              <span>{ind.name}</span>
+              <span className="text-white/55">{ind.distanceM}m</span>
+              {ind.webbed && (
+                <span className="ml-0.5 px-1 rounded bg-sky-500/30 text-sky-200 text-[8px]">
+                  WEBBED!
+                </span>
+              )}
+            </div>
+            <div className="w-20 h-1.5 mt-0.5 rounded-full bg-black/75 border border-white/20 overflow-hidden">
+              <div
+                style={{ width: `${indPct}%`, backgroundColor: ind.color }}
+                className="h-full transition-all duration-75"
+              />
+            </div>
+          </div>
+        );
+      })}
+
       {/* TOP BAR */}
       <div className="flex items-start justify-between p-3 sm:p-5 gap-3">
-        {/* Top-Left: Real-Time Circular Live Dhaka Minimap + Course Timer */}
-        <div className="flex flex-col items-start gap-2.5">
+        {/* Top-Left: Real-Time Circular Live Dhaka Minimap + Spider-Man HP Bar + Course Timer */}
+        <div className="flex flex-col items-start gap-2">
           <DhakaGoogleMinimap
             playerLat={hud.playerLat}
             playerLng={hud.playerLng}
@@ -117,9 +183,32 @@ export function GameHud({
             nearBoundary={hud.nearBoundary}
             neighborhoodLabel={hud.neighborhoodLabel}
             liveTrains={hud.liveTrains}
+            bossMarkers={hud.bossMarkers}
             quotaExceeded={quotaExceeded}
             onOpenFullMap={onOpenFullMap}
           />
+
+          {/* Spider-Man Live Health Bar */}
+          <div
+            data-testid="hud-hp-bar"
+            className="w-[158px] sm:w-[205px] bg-[#080d18]/92 border border-white/15 rounded-[4px] px-2.5 py-1.5 shadow-lg"
+          >
+            <div className="flex items-center justify-between text-[10px] font-mono font-bold tracking-wider">
+              <span className="inline-flex items-center gap-1 text-white/90">
+                <Heart className="w-3 h-3 text-rose-500 fill-rose-500" />
+                SPIDER-MAN HP
+              </span>
+              <span className={hpPct <= 25 ? 'text-rose-400 animate-pulse' : 'text-white'}>
+                {hud.hp} / {hud.maxHp}
+              </span>
+            </div>
+            <div className="w-full h-2 mt-1 rounded-full bg-white/12 overflow-hidden">
+              <div
+                style={{ width: `${hpPct}%` }}
+                className={`h-full bg-gradient-to-r ${hpBarColor} transition-all duration-150`}
+              />
+            </div>
+          </div>
 
           {/* Course Timer & Gates readout for Mirpur 10 <-> Bijoy Sarani Run or Custom Course */}
           {hud.totalCheckpoints > 0 && (
@@ -157,9 +246,19 @@ export function GameHud({
             </span>
             <button
               type="button"
+              onClick={onOpenAbilities}
+              data-testid="hud-abilities-btn"
+              title="Upgrade Spider-Man Abilities"
+              className="hidden sm:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-emerald-300 hover:text-white cursor-pointer"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Skills{hud.availableSkillPoints > 0 ? ` (${hud.availableSkillPoints})` : ''}</span>
+            </button>
+            <button
+              type="button"
               onClick={onOpenZones}
               title="Map & Unlock Zones"
-              className="hidden sm:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-white/75 hover:text-white cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-white/75 hover:text-white cursor-pointer"
             >
               <MapIcon className="w-3 h-3 text-[#f59e0b]" />
               Zones
@@ -167,6 +266,19 @@ export function GameHud({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {isFreeRoam && !hud.bossActive && (
+              <button
+                type="button"
+                onClick={onTriggerBoss}
+                data-testid="hud-summon-boss-btn"
+                title="Summon Dr. Doom Boss Encounter Now"
+                className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-emerald-950/92 border border-emerald-400/60 hover:bg-emerald-900 text-emerald-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
+              >
+                <Skull className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Summon Doom</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onCycleSky}
@@ -180,7 +292,7 @@ export function GameHud({
             <button
               type="button"
               onClick={onToggleMute}
-              title="Toggle Audio [M]"
+              title="Toggle Audio"
               aria-label="Toggle Audio"
               className="flex items-center justify-center w-8 h-8 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white transition-colors cursor-pointer"
             >
@@ -266,8 +378,44 @@ export function GameHud({
         </div>
       </div>
 
-      {/* Floating Top-Center Dynamic Boundary Lock Warning / Action Banner */}
+      {/* Floating Top-Center Boss Health Bar + Dynamic Boundary/Action Banners */}
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-none max-w-[90vw]">
+        {/* Dr. Doom & Latverian Witches Boss Health Bar */}
+        {hud.bossActive && (
+          <div
+            data-testid="boss-health-bar"
+            className="w-[310px] sm:w-[490px] bg-[#07100c]/94 border border-emerald-500/55 rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.7)]"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.14em] uppercase">
+              <span className="flex items-center gap-1.5 text-emerald-300 truncate">
+                <Skull className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                {hud.bossTitle || `DR. DOOM · WAVE ${hud.bossWave}`}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {hud.bossWebbedSec > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/60 text-sky-200 text-[9px]">
+                    WEBBED {hud.bossWebbedSec.toFixed(1)}s
+                  </span>
+                )}
+                {hud.witchesTotal > 0 && (
+                  <span className="text-purple-300 text-[10px]">
+                    WITCHES {hud.witchesAlive}/{hud.witchesTotal}
+                  </span>
+                )}
+                <span className="text-white">
+                  {hud.bossHp}/{hud.bossMaxHp}
+                </span>
+              </div>
+            </div>
+            <div className="w-full h-2.5 mt-1.5 rounded-full bg-black/70 border border-emerald-500/30 overflow-hidden">
+              <div
+                style={{ width: `${bossHpPct}%` }}
+                className="h-full bg-gradient-to-r from-emerald-500 via-green-400 to-lime-300 transition-all duration-100"
+              />
+            </div>
+          </div>
+        )}
+
         {hud.nearBoundary && (
           <div
             data-testid="boundary-warning"
@@ -282,9 +430,11 @@ export function GameHud({
           <div
             data-testid="stopping-prompt"
             className={`px-4 py-1.5 rounded-[4px] border font-bold text-xs tracking-[0.14em] uppercase shadow-lg text-center whitespace-nowrap ${
-              hud.stoppingActive
-                ? 'bg-[#b91c1c]/95 border-[#fbbf24] text-white animate-pulse'
-                : 'bg-[#080d18]/92 border-[#f59e0b]/70 text-[#fbbf24]'
+              hud.pushingActive
+                ? 'bg-emerald-800/95 border-emerald-300 text-white'
+                : hud.stoppingActive
+                  ? 'bg-[#b91c1c]/95 border-[#fbbf24] text-white animate-pulse'
+                  : 'bg-[#080d18]/92 border-[#f59e0b]/70 text-[#fbbf24]'
             }`}
           >
             {hud.stoppingPrompt}
@@ -297,7 +447,16 @@ export function GameHud({
           </div>
         )}
 
-        {hud.wallClimbing && (
+        {hud.wallClinging && (
+          <div
+            data-testid="wall-cling-badge"
+            className="px-3 py-1 rounded-[4px] bg-sky-900/95 border border-sky-300/70 text-white text-[10px] font-bold tracking-[0.18em] uppercase whitespace-nowrap"
+          >
+            WALL CLINGING · SPACE TO WALL-JUMP
+          </div>
+        )}
+
+        {!hud.wallClinging && hud.wallClimbing && (
           <div className="px-3 py-1 rounded-[4px] bg-[#143b8c]/92 border border-sky-300/60 text-white text-[10px] font-bold tracking-[0.18em] uppercase whitespace-nowrap">
             {hud.wallRunMode === 'horizontal' ? 'HORIZONTAL WALL-RUN' : 'VERTICAL WALL-RUN'}
           </div>
@@ -307,7 +466,7 @@ export function GameHud({
       {/* 4–5 SECOND STARTUP CONTROLS GUIDE OVERLAY */}
       <div
         data-testid="startup-controls-banner"
-        className={`fixed left-1/2 -translate-x-1/2 bottom-48 sm:bottom-14 w-[92%] max-w-2xl transition-opacity duration-700 ${
+        className={`fixed left-1/2 -translate-x-1/2 bottom-48 sm:bottom-14 w-[92%] max-w-3xl transition-opacity duration-700 ${
           showStartupControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -325,10 +484,10 @@ export function GameHud({
           </div>
 
           {/* Desktop Keyboard + Mouse Controls Grid */}
-          <div className="hidden sm:grid grid-cols-5 gap-2 text-[11px]">
+          <div className="hidden sm:grid grid-cols-6 gap-2 text-[11px]">
             <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
-              <div className="font-bold text-[#f59e0b]">W A S D</div>
-              <div className="text-white/80">Move & Wall-Run</div>
+              <div className="font-bold text-[#f59e0b]">WASD / ↑↓←→</div>
+              <div className="text-white/80">Move &amp; Push</div>
             </div>
             <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
               <div className="font-bold text-[#ff4655]">HOLD E</div>
@@ -339,12 +498,16 @@ export function GameHud({
               <div className="text-white/80">Jump / Zip</div>
             </div>
             <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
-              <div className="font-bold text-[#fbbf24]">HOLD L-CLICK</div>
-              <div className="text-white/80">Stop Train/Car</div>
+              <div className="font-bold text-[#fbbf24]">L-CLICK</div>
+              <div className="text-white/80">Hit / Cling / Stop</div>
+            </div>
+            <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
+              <div className="font-bold text-sky-200">R-CLICK</div>
+              <div className="text-white/80">Web-Trap Stun</div>
             </div>
             <div className="bg-white/5 rounded-[4px] px-2 py-1.5 border border-white/10">
               <div className="font-bold text-emerald-300">M / ESC</div>
-              <div className="text-white/80">Live Map · Pause</div>
+              <div className="text-white/80">Map · Pause</div>
             </div>
           </div>
 
@@ -352,28 +515,55 @@ export function GameHud({
           <div className="grid sm:hidden grid-cols-2 gap-1.5 text-[10px]">
             <div className="bg-white/5 rounded-[4px] px-2 py-1 border border-white/10">
               <span className="font-bold text-[#f59e0b]">LEFT PAD</span>{' '}
-              <span className="text-white/80">Move & Wall-Run</span>
+              <span className="text-white/80">Move &amp; Wall-Run</span>
             </div>
             <div className="bg-white/5 rounded-[4px] px-2 py-1 border border-white/10">
-              <span className="font-bold text-rose-300">HOLD STOP</span>{' '}
-              <span className="text-white/80">Stop Train/Car</span>
+              <span className="font-bold text-rose-300">ATK / WEB / STOP</span>{' '}
+              <span className="text-white/80">Fight &amp; Brace</span>
             </div>
           </div>
 
           <div className="hidden sm:flex items-center justify-between mt-2 text-[10px] font-medium text-white/65">
-            <span>MOUSE: 360° Camera Look · SHIFT: Sprint · Q: Dive</span>
-            <span>ESC: Pause Menu & Live Map</span>
+            <span>HOLD L-CLICK + W: Push Stopped Metro/Car · HOLD L-CLICK ON WALL: Cling</span>
+            <span>ESC: Pause, Upgrades &amp; Live Map</span>
           </div>
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT SPEEDOMETER & ALTITUDE */}
+      {/* BOTTOM-RIGHT SPEEDOMETER, COMBAT COMBO & WEB-TRAP READINESS */}
       <div className="hidden sm:flex fixed right-5 bottom-10 flex-col items-end gap-1.5">
+        {hud.combatComboCount > 1 && (
+          <div className="px-2.5 py-0.5 rounded-[3px] bg-amber-500 text-[#090d16] text-[11px] font-black tracking-widest uppercase shadow">
+            COMBO ×{hud.combatComboCount}
+          </div>
+        )}
         {hud.swingChain > 1 && (
           <div className="px-2.5 py-0.5 rounded-[3px] bg-[#e62432] text-white text-[11px] font-bold tracking-widest uppercase shadow">
             WEB CHAIN ×{hud.swingChain}
           </div>
         )}
+
+        {/* Right-Click Web-Trap Stun Readiness */}
+        <div className="bg-[#080d18]/90 border border-white/15 rounded-[4px] px-3 py-1.5 shadow-lg min-w-[168px]">
+          <div className="flex items-center justify-between gap-3 text-[9px] font-mono font-bold tracking-wider uppercase">
+            <span className="inline-flex items-center gap-1 text-sky-300">
+              <Shield className="w-3 h-3" />
+              R-CLICK WEB-TRAP
+            </span>
+            <span className={webReadyPct >= 100 ? 'text-emerald-300' : 'text-white/60'}>
+              {webReadyPct >= 100 ? 'READY' : `${webReadyPct}%`}
+            </span>
+          </div>
+          <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
+            <div
+              style={{ width: `${webReadyPct}%` }}
+              className={`h-full transition-all duration-75 ${
+                webReadyPct >= 100 ? 'bg-sky-300' : 'bg-sky-600/80'
+              }`}
+            />
+          </div>
+        </div>
+
         <div className="bg-[#080d18]/90 border border-white/15 rounded-[4px] px-4 py-2.5 shadow-xl min-w-[152px]">
           <div className="flex items-baseline justify-end gap-1.5">
             <span className="text-3xl font-black font-mono text-white leading-none">
@@ -390,19 +580,23 @@ export function GameHud({
           <div className="flex items-center justify-between text-[10px] font-mono text-white/65 mt-1.5">
             <span>ALT {hud.altitudeM}M</span>
             <span>
-              {hud.stoppingActive
-                ? 'BRACING'
-                : hud.inWater
-                  ? 'IN WATER'
-                  : hud.knockbackActive
-                    ? 'IMPACT'
-                    : hud.swinging
-                      ? 'SWINGING'
-                      : hud.diving
-                        ? 'DIVING'
-                        : hud.grounded
-                          ? 'ROOF/STREET'
-                          : 'AIRBORNE'}
+              {hud.pushingActive
+                ? 'PUSHING'
+                : hud.stoppingActive
+                  ? 'BRACING'
+                  : hud.wallClinging
+                    ? 'WALL CLING'
+                    : hud.inWater
+                      ? 'IN WATER'
+                      : hud.knockbackActive
+                        ? 'IMPACT'
+                        : hud.swinging
+                          ? 'SWINGING'
+                          : hud.diving
+                            ? 'DIVING'
+                            : hud.grounded
+                              ? 'ROOF/STREET'
+                              : 'AIRBORNE'}
             </span>
           </div>
         </div>
@@ -410,7 +604,7 @@ export function GameHud({
 
       {/* SUBTLE COMPACT ONE-LINE CONTROLS HINT AT BOTTOM (desktop) */}
       <div className="hidden sm:flex fixed bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-[4px] bg-[#070b14]/82 border border-white/10 text-[10px] font-medium tracking-wide text-white/75 whitespace-nowrap">
-        WASD Move/Wall-Run · E Swing · SPACE Jump/Zip · LEFT CLICK (Hold) Stop Train/Vehicle · M Full Map · Q Dive · ESC Pause
+        WASD/↑↓←→ Move · E Swing · SPACE Jump/Zip · L-CLICK Attack / Hold Cling / Stop (+W Push) · R-CLICK Web-Trap · M Map · ESC Pause
       </div>
     </div>
   );

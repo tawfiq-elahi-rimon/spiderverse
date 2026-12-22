@@ -70,6 +70,15 @@ export interface UnlockMilestone {
   eastWestSummary: string;
 }
 
+export type AbilityKey = 'maxHealth' | 'meleePower' | 'webMastery' | 'strengthAgility';
+
+export interface AbilityLevels {
+  maxHealth: number; // 1..5
+  meleePower: number; // 1..5
+  webMastery: number; // 1..5
+  strengthAgility: number; // 1..5
+}
+
 export interface PlayerProgress {
   level: number;
   xp: number;
@@ -77,6 +86,8 @@ export interface PlayerProgress {
   coins: number;
   ownedSkins: SkinId[];
   equippedSkinId: SkinId;
+  abilities: AbilityLevels;
+  spentSkillPoints: number;
 }
 
 export interface BuildingBox {
@@ -123,6 +134,10 @@ export interface VehicleCollider {
   vx: number;
   vz: number;
   speed: number;
+  /** Unit forward direction X along the curved/diagonal Dhaka corridor. */
+  dirX?: number;
+  /** Unit forward direction Z along the curved/diagonal Dhaka corridor. */
+  dirZ?: number;
 }
 
 export interface TrainCollider {
@@ -137,6 +152,10 @@ export interface TrainCollider {
   vz: number;
   speed: number;
   dir: -1 | 1;
+  /** Unit forward direction X along the curved/diagonal MRT-6 corridor. */
+  dirX?: number;
+  /** Unit forward direction Z along the curved/diagonal MRT-6 corridor. */
+  dirZ?: number;
 }
 
 export interface LiveTrainMapPoint {
@@ -146,6 +165,31 @@ export interface LiveTrainMapPoint {
   dir: -1 | 1;
   speedKmh: number;
   label: string;
+}
+
+export interface BossMapPoint {
+  id: string;
+  kind: 'doom' | 'witch';
+  label: string;
+  lat: number;
+  lng: number;
+  hp: number;
+  maxHp: number;
+  webbed: boolean;
+}
+
+export interface BossScreenIndicator {
+  id: string;
+  kind: 'doom' | 'witch';
+  name: string;
+  color: string;
+  hp: number;
+  maxHp: number;
+  webbed: boolean;
+  screenX: number; // 0..100
+  screenY: number; // 0..100
+  inFront: boolean;
+  distanceM: number;
 }
 
 export interface Checkpoint {
@@ -182,20 +226,36 @@ export interface PlayerSimState {
   /** Character facing yaw (only rotates on WASD/swing/wall-run; stays still when idle so camera orbits to view front face!). */
   characterYaw: number;
   pitch: number;
+  hp: number;
+  maxHp: number;
+  /** Brief invulnerability cooldown (s) after taking traffic/train/magic damage so hits feel gradual, never instant one-shot. */
+  damageInvulnTimer: number;
+  /** Seconds since last damage taken (enables out-of-combat HP recovery). */
+  timeSinceDamage: number;
   grounded: boolean;
   inWater: boolean;
   wallClimbing: boolean;
   wallRunMode: 'none' | 'vertical' | 'horizontal';
+  /** True while holding Left Click to stick/cling firmly onto any building wall (zero gravity/sliding). */
+  wallClinging: boolean;
   wallNormal: Vec3;
   swinging: boolean;
   diving: boolean;
   sprinting: boolean;
   /** True while holding Left Click to brace and stop an oncoming Metro train or street vehicle. */
   stoppingActive: boolean;
-  /** Target currently being braked by superhero stopping power. */
+  /** True while holding Left Click + W/ArrowUp to push a stopped Metro train or vehicle forward. */
+  pushingActive: boolean;
+  /** Target currently being braked/pushed by superhero stopping power. */
   stoppingTargetKind: 'none' | 'train' | 'vehicle';
-  /** 0..1 visual intensity of braking strain against oncoming train/vehicle. */
+  /** 0..1 visual intensity of braking/pushing strain against oncoming train/vehicle. */
   stoppingIntensity: number;
+  /** Active melee combat combo step (0 = none, 1 = left jab, 2 = right hook, 3 = spinning kick, 4 = aerial uppercut). */
+  meleeComboStep: number;
+  /** Remaining visual/active timer (s) of current melee strike pose. */
+  meleeAnimTimer: number;
+  /** Remaining visual timer (s) of right-click web-shooter blast pose. */
+  webShootAnimTimer: number;
   steerBank: number;
   knockbackTimer: number;
   knockbackStrength: number;
@@ -238,22 +298,31 @@ export interface InputSnapshot {
   jumpHeld: boolean;
   jumpJustPressed: boolean;
   diveHeld: boolean;
-  /** Hold Left Mouse Click (or mobile STOP button) to brace and stop oncoming Metro trains / vehicles. */
+  /** Hold Left Mouse Click (or mobile STOP button) to brace/stop/push trains & vehicles OR cling to walls. */
   stopHeld?: boolean;
+  /** True on the frame Left Mouse Click was pressed (for melee combos when near enemies). */
+  attackJustPressed?: boolean;
+  /** True on the frame Right Mouse Click was pressed (for web-shooter stun blast). */
+  webShotJustPressed?: boolean;
   snapCameraJustPressed: boolean;
 }
 
 export interface HudSnapshot {
   speedKmh: number;
   altitudeM: number;
+  hp: number;
+  maxHp: number;
+  damageFlash: number; // 0..1
   swinging: boolean;
   diving: boolean;
   inWater: boolean;
   knockbackActive: boolean;
   stoppingActive: boolean;
+  pushingActive: boolean;
   stoppingTargetKind: 'none' | 'train' | 'vehicle';
   stoppingPrompt: string | null;
   wallClimbing: boolean;
+  wallClinging: boolean;
   wallRunMode: 'none' | 'vertical' | 'horizontal';
   grounded: boolean;
   swingChain: number;
@@ -290,8 +359,32 @@ export interface HudSnapshot {
   nextLevelXp: number;
   playerCoins: number;
   equippedSkinId: SkinId;
+  abilities: AbilityLevels;
+  availableSkillPoints: number;
   xpGainText: string | null;
   coinGainText: string | null;
+  /** Boss & Latverian Witches live HUD state */
+  bossActive: boolean;
+  bossWave: number;
+  bossTitle: string;
+  bossHp: number;
+  bossMaxHp: number;
+  bossWebbedSec: number;
+  witchesAlive: number;
+  witchesTotal: number;
+  bossMarkers: BossMapPoint[];
+  bossIndicators: BossScreenIndicator[];
+  webBlastCooldownNorm: number; // 0 = ready, 1 = just fired
+  combatComboCount: number;
+}
+
+export interface DefeatSummary {
+  cause: string;
+  survivalSec: number;
+  wavesCleared: number;
+  villainsDefeated: number;
+  topSpeedKmh: number;
+  coinsEarned: number;
 }
 
 export interface RunSummary {
@@ -305,3 +398,4 @@ export interface RunSummary {
   totalCheckpoints: number;
   parTimeSec: number;
 }
+

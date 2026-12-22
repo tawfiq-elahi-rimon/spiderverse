@@ -3,6 +3,15 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SwingAudio } from './audio';
 import { buildCheckpointBeacons, buildCityScene, type CityVisuals } from './cityBuilder';
 import {
+  CombatVisualSystem,
+  createCombatSimState,
+  firePlayerWebBlast,
+  performPlayerMeleeAttack,
+  spawnBossWave,
+  stepCombatSimulation,
+  type CombatSimState,
+} from './combatSystem';
+import {
   BUILTIN_COURSES,
   SKY_PRESETS,
   createCustomCourse,
@@ -23,6 +32,8 @@ import {
 import {
   addXpAndCoins,
   equipSkin as applyEquipSkin,
+  getAbilityStats,
+  getAvailableSkillPoints,
   getBoundaryLockNotice,
   getUnlockedMilestone,
   getUnlockedRadiusM,
@@ -30,15 +41,20 @@ import {
   loadPlayerProgress,
   purchaseSkin as applyPurchaseSkin,
   savePlayerProgress,
+  upgradeAbility as applyUpgradeAbility,
 } from './progression';
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
 import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
 import type {
+  AbilityKey,
+  BossMapPoint,
+  BossScreenIndicator,
   BuildingBox,
   Checkpoint,
   CourseDefinition,
   CourseId,
+  DefeatSummary,
   GamePhase,
   GraphicsQuality,
   HudSnapshot,
@@ -66,6 +82,7 @@ interface ParticleSlot {
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onCourseComplete: (summary: RunSummary) => void;
+  onPlayerDefeated: (summary: DefeatSummary) => void;
   onPhaseRequest: (phase: GamePhase) => void;
 }
 
@@ -101,6 +118,7 @@ export class SwingverseEngine {
   private buildings: BuildingBox[];
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
+  private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
 
@@ -134,9 +152,14 @@ export class SwingverseEngine {
   private playerProgress: PlayerProgress = loadPlayerProgress();
   private unlockedRadiusM = getUnlockedRadiusM(this.playerProgress.level);
   private player: PlayerSimState;
+  private combat: CombatSimState = createCombatSimState(16);
   private activeCheckpointIndex = 0;
   private raceElapsedSec = 0;
   private raceStarted = false;
+  private runSurvivalSec = 0;
+  private runCoinsEarned = 0;
+  private damageFlash = 0;
+  private lastDamageCause = 'Defeated in Dhaka';
   private simTime = 0;
   private hitstopTimer = 0;
   private actionBanner: string | null = null;
@@ -157,6 +180,8 @@ export class SwingverseEngine {
   private titleHeroSpinTarget = 0;
   private isDraggingCamera = false;
   private leftMouseHeld = false;
+  private attackJustPressedQueued = false;
+  private webShotJustPressedQueued = false;
   private pointerLocked = false;
   private ignoreNextPointerUnlock = false;
   private lastPointerX = 0;
@@ -263,6 +288,10 @@ export class SwingverseEngine {
     this.traffic = createDhakaTrafficSystem();
     this.scene.add(this.traffic.group);
 
+    // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
+    this.combatVisuals = new CombatVisualSystem();
+    this.scene.add(this.combatVisuals.group);
+
     // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood
     this.applySkyPreset(this.skyPresetId);
 
@@ -348,9 +377,15 @@ export class SwingverseEngine {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Initialize Spider-Man on Shewrapara Rooftop Overlook (or optional ?spawn=station|train inspection view)
+    // Initialize Spider-Man on Shewrapara Rooftop Overlook (or optional ?spawn=station|train|boss|boss2 inspection view)
     const initialSpawn = this.resolveInitialSpawn();
-    this.player = createInitialPlayerState(initialSpawn.pos, initialSpawn.yaw, this.unlockedRadiusM);
+    const initStats = getAbilityStats(this.playerProgress.abilities);
+    this.player = createInitialPlayerState(
+      initialSpawn.pos,
+      initialSpawn.yaw,
+      this.unlockedRadiusM,
+      initStats.maxHp,
+    );
     this.camPitch = initialSpawn.pitch;
     this.rebuildCourseBeacons();
     this.syncTitleCameraInstant();
@@ -372,11 +407,15 @@ export class SwingverseEngine {
     let nextProg = addXpAndCoins(this.playerProgress, xpAmount, coinAmount);
 
     // Level-up bonus coins!
+    let totalCoinsAdded = coinAmount;
     if (nextProg.level > prevLevel) {
       const levelUps = nextProg.level - prevLevel;
-      nextProg = addXpAndCoins(nextProg, 0, levelUps * 100);
+      const bonusCoins = levelUps * 100;
+      totalCoinsAdded += bonusCoins;
+      nextProg = addXpAndCoins(nextProg, 0, bonusCoins);
     }
 
+    this.runCoinsEarned += totalCoinsAdded;
     this.playerProgress = nextProg;
     savePlayerProgress(this.playerProgress);
 
@@ -398,8 +437,8 @@ export class SwingverseEngine {
       this.actionBannerTimer = 4.2;
       this.audio.playCourseComplete();
     } else if (this.playerProgress.level > prevLevel) {
-      this.actionBanner = `LEVEL UP · LEVEL ${this.playerProgress.level} (+100 COINS)`;
-      this.actionBannerTimer = 2.6;
+      this.actionBanner = `LEVEL UP · LEVEL ${this.playerProgress.level} (+1 SKILL PT & +100 COINS)`;
+      this.actionBannerTimer = 2.8;
       this.audio.playCheckpoint(this.playerProgress.level);
     }
     this.emitHud(true);
@@ -407,6 +446,40 @@ export class SwingverseEngine {
 
   public getProgress(): PlayerProgress {
     return this.playerProgress;
+  }
+
+  public upgradeAbility(
+    key: AbilityKey,
+    preferSkillPoint = true,
+  ): { progress: PlayerProgress; upgraded: boolean } {
+    const prevStats = getAbilityStats(this.playerProgress.abilities);
+    const res = applyUpgradeAbility(this.playerProgress, key, preferSkillPoint);
+    if (res.upgraded) {
+      this.playerProgress = res.progress;
+      savePlayerProgress(this.playerProgress);
+      const nextStats = getAbilityStats(this.playerProgress.abilities);
+      const hpGain = Math.max(0, nextStats.maxHp - prevStats.maxHp);
+      this.player.maxHp = nextStats.maxHp;
+      if (this.player.hp > 0) {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + hpGain);
+      }
+      this.audio.playUpgrade();
+      this.emitHud(true);
+    }
+    return { progress: this.playerProgress, upgraded: res.upgraded };
+  }
+
+  public triggerBossEncounter(waveOverride?: number): void {
+    const nextWave = waveOverride ?? Math.max(1, this.combat.wave + (this.combat.active ? 0 : 1));
+    spawnBossWave(this.combat, nextWave, this.player.pos, this.player.yaw);
+    this.combatVisuals.sync(this.combat, this.simTime, 0.016);
+    this.audio.playBossSpawn();
+    this.actionBanner =
+      nextWave === 1
+        ? 'DR. DOOM HAS ARRIVED OVER DHAKA!'
+        : `WAVE ${nextWave}: DR. DOOM & 3 LATVERIAN WITCHES!`;
+    this.actionBannerTimer = 3.2;
+    this.emitHud(true);
   }
 
   public previewSkin(skinId: SkinId): void {
@@ -478,7 +551,12 @@ export class SwingverseEngine {
       if (prevPhase === 'title') {
         const spawnParam =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
-        if (spawnParam === 'station' || spawnParam === 'train') {
+        if (
+          spawnParam === 'station' ||
+          spawnParam === 'train' ||
+          spawnParam === 'boss' ||
+          spawnParam === 'boss2'
+        ) {
           this.restartRun();
           return;
         }
@@ -527,15 +605,33 @@ export class SwingverseEngine {
         pitch: 0.14,
       };
     }
+    if (spawnParam === 'boss' || spawnParam === 'boss2') {
+      return {
+        pos: { x: getCorridorCenterX(160) + 10, y: 14.25, z: 160 },
+        yaw: Math.PI - 0.34,
+        pitch: -0.08,
+      };
+    }
     return { pos: this.course.startPos, yaw: this.course.startYaw, pitch: 0.12 };
   }
 
   public restartRun(): void {
     const spawn = this.resolveInitialSpawn();
-    this.player = createInitialPlayerState(spawn.pos, spawn.yaw, this.unlockedRadiusM);
+    const abilityStats = getAbilityStats(this.playerProgress.abilities);
+    this.player = createInitialPlayerState(
+      spawn.pos,
+      spawn.yaw,
+      this.unlockedRadiusM,
+      abilityStats.maxHp,
+    );
+    this.combat = createCombatSimState(16);
     this.activeCheckpointIndex = 0;
     this.raceElapsedSec = 0;
     this.raceStarted = false;
+    this.runSurvivalSec = 0;
+    this.runCoinsEarned = 0;
+    this.damageFlash = 0;
+    this.lastDamageCause = 'Defeated in Dhaka';
     this.camPitch = spawn.pitch;
     this.actionBanner =
       this.course.checkpoints.length > 0
@@ -543,6 +639,17 @@ export class SwingverseEngine {
         : 'SHEWRAPARA · BEGUM ROKEYA SARANI';
     this.actionBannerTimer = 2.2;
     this.rebuildCourseBeacons();
+
+    const spawnParam =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
+    if (spawnParam === 'boss') {
+      this.triggerBossEncounter(1);
+    } else if (spawnParam === 'boss2') {
+      this.triggerBossEncounter(2);
+    } else {
+      this.combatVisuals.sync(this.combat, this.simTime, 0.016);
+    }
+
     this.syncCameraInstant();
     this.emitHud(true);
   }
@@ -627,6 +734,8 @@ export class SwingverseEngine {
       | 'diveEnd'
       | 'stopStart'
       | 'stopEnd'
+      | 'attack'
+      | 'webShot'
       | 'snap',
   ): void {
     this.audio.unlock();
@@ -650,6 +759,10 @@ export class SwingverseEngine {
       this.touchStopHeld = true;
     } else if (action === 'stopEnd') {
       this.touchStopHeld = false;
+    } else if (action === 'attack') {
+      this.attackJustPressedQueued = true;
+    } else if (action === 'webShot') {
+      this.webShotJustPressedQueued = true;
     } else if (action === 'snap') {
       this.justPressed.add('KeyF');
     }
@@ -727,11 +840,19 @@ export class SwingverseEngine {
     this.touchDiveHeld = false;
     this.touchStopHeld = false;
     this.leftMouseHeld = false;
+    this.attackJustPressedQueued = false;
+    this.webShotJustPressedQueued = false;
     this.isDraggingCamera = false;
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+    if (
+      e.code === 'Space' ||
+      e.code === 'ArrowUp' ||
+      e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' ||
+      e.code === 'ArrowRight'
+    ) {
       if (this.phase === 'playing') e.preventDefault();
     }
     if (!this.keysHeld.has(e.code)) {
@@ -764,12 +885,19 @@ export class SwingverseEngine {
     this.emitHud(true);
   };
 
+  private onContextMenu = (e: MouseEvent): void => {
+    if (e.target === this.renderer.domElement) {
+      e.preventDefault();
+    }
+  };
+
   private onPointerDown = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
     if (e.target !== this.renderer.domElement) return;
     this.audio.unlock();
     if (e.pointerType === 'mouse' && e.button === 0) {
       this.leftMouseHeld = true;
+      this.attackJustPressedQueued = true;
       // Re-engage Pointer Lock on desktop canvas click if unlocked, AND enable drag fallback
       if (document.pointerLockElement !== this.renderer.domElement) {
         this.requestPointerLock();
@@ -777,6 +905,9 @@ export class SwingverseEngine {
       this.isDraggingCamera = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
+    } else if (e.pointerType === 'mouse' && e.button === 2) {
+      e.preventDefault();
+      this.webShotJustPressedQueued = true;
     }
   };
 
@@ -830,6 +961,7 @@ export class SwingverseEngine {
     window.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -856,12 +988,16 @@ export class SwingverseEngine {
       jumpJustPressed: this.justPressed.has('Space'),
       diveHeld: this.keysHeld.has('KeyQ') || this.touchDiveHeld,
       stopHeld: this.leftMouseHeld || this.touchStopHeld,
+      attackJustPressed: this.attackJustPressedQueued,
+      webShotJustPressed: this.webShotJustPressedQueued,
       snapCameraJustPressed: this.justPressed.has('KeyF'),
     };
 
     // NOTE: A/D are pure camera-relative lateral movement & air-steering — never rotate cameraYaw!
     this.justPressed.clear();
     this.justReleased.clear();
+    this.attackJustPressedQueued = false;
+    this.webShotJustPressedQueued = false;
     return snap;
   }
 
@@ -1177,17 +1313,91 @@ export class SwingverseEngine {
     const gps = worldToLatLng(this.player.pos.x, this.player.pos.z);
     const bests = loadBestTimes();
 
+    // Project active Dr. Doom & Latverian Witches to minimap GPS & screen-space overhead indicators
+    const bossMarkers: BossMapPoint[] = [];
+    const bossIndicators: BossScreenIndicator[] = [];
+    let doomEntity = null;
+    let witchesAlive = 0;
+    let witchesTotal = 0;
+
+    for (let i = 0; i < this.combat.villains.length; i++) {
+      const v = this.combat.villains[i];
+      if (v.kind === 'witch') {
+        witchesTotal++;
+        if (v.alive) witchesAlive++;
+      } else if (v.kind === 'doom') {
+        doomEntity = v;
+      }
+      if (!v.alive) continue;
+
+      const vGps = worldToLatLng(v.pos.x, v.pos.z);
+      bossMarkers.push({
+        id: v.id,
+        kind: v.kind,
+        label: v.name,
+        lat: vGps.lat,
+        lng: vGps.lng,
+        hp: Math.ceil(v.hp),
+        maxHp: v.maxHp,
+        webbed: v.webbedTimer > 0,
+      });
+
+      this._v3.set(v.pos.x, v.pos.y + (v.kind === 'doom' ? 4.35 : 3.9), v.pos.z).project(this.camera);
+      const inFront = this._v3.z >= -1 && this._v3.z <= 1;
+      const sx = inFront
+        ? Math.max(4, Math.min(96, (this._v3.x * 0.5 + 0.5) * 100))
+        : this._v3.x > 0
+          ? 6
+          : 94;
+      const sy = inFront
+        ? Math.max(10, Math.min(86, (-this._v3.y * 0.5 + 0.5) * 100))
+        : 50;
+      const distM = Math.round(
+        Math.hypot(
+          v.pos.x - this.player.pos.x,
+          v.pos.y - this.player.pos.y,
+          v.pos.z - this.player.pos.z,
+        ),
+      );
+
+      bossIndicators.push({
+        id: v.id,
+        kind: v.kind,
+        name: v.name,
+        color: v.color,
+        hp: Math.ceil(v.hp),
+        maxHp: v.maxHp,
+        webbed: v.webbedTimer > 0,
+        screenX: sx,
+        screenY: sy,
+        inFront,
+        distanceM: distM,
+      });
+    }
+
+    const totalBossHp = this.combat.villains.reduce((s, v) => s + (v.alive ? v.hp : 0), 0);
+    const totalBossMaxHp = this.combat.villains.reduce((s, v) => s + v.maxHp, 0);
+    const bossTitle =
+      this.combat.wave <= 1
+        ? 'DR. DOOM — SOVEREIGN OF LATVERIA'
+        : `WAVE ${this.combat.wave} · DR. DOOM & LATVERIAN WITCHES`;
+
     this.callbacks.onHudUpdate({
       speedKmh,
       altitudeM: Math.round(this.player.pos.y),
+      hp: Math.ceil(this.player.hp),
+      maxHp: this.player.maxHp,
+      damageFlash: this.damageFlash,
       swinging: this.player.swinging,
       diving: this.player.diving,
       inWater: this.player.inWater,
       knockbackActive: this.player.knockbackTimer > 0 || this.player.trainCarryTimer > 0,
       stoppingActive: this.player.stoppingActive,
+      pushingActive: this.player.pushingActive,
       stoppingTargetKind: this.player.stoppingTargetKind,
       stoppingPrompt: this.stoppingPrompt,
       wallClimbing: this.player.wallClimbing,
+      wallClinging: this.player.wallClinging,
       wallRunMode: this.player.wallRunMode,
       grounded: this.player.grounded,
       swingChain: this.player.swingChain,
@@ -1224,8 +1434,25 @@ export class SwingverseEngine {
       nextLevelXp: getXpForNextLevel(this.playerProgress.level),
       playerCoins: this.playerProgress.coins,
       equippedSkinId: this.playerProgress.equippedSkinId,
+      abilities: this.playerProgress.abilities,
+      availableSkillPoints: getAvailableSkillPoints(this.playerProgress),
       xpGainText: this.xpGainTimer > 0 ? this.xpGainText : null,
       coinGainText: this.coinGainTimer > 0 ? this.coinGainText : null,
+      bossActive: this.combat.active,
+      bossWave: this.combat.wave,
+      bossTitle,
+      bossHp: Math.ceil(doomEntity && doomEntity.alive ? doomEntity.hp : totalBossHp),
+      bossMaxHp: doomEntity && doomEntity.alive ? doomEntity.maxHp : Math.max(1, totalBossMaxHp),
+      bossWebbedSec: doomEntity && doomEntity.alive ? Number(doomEntity.webbedTimer.toFixed(1)) : 0,
+      witchesAlive,
+      witchesTotal,
+      bossMarkers,
+      bossIndicators,
+      webBlastCooldownNorm:
+        this.combat.webBlastMaxCooldown > 0
+          ? Math.min(1, this.combat.webBlastCooldown / this.combat.webBlastMaxCooldown)
+          : 0,
+      combatComboCount: this.combat.comboCount,
     });
   }
 
@@ -1302,10 +1529,17 @@ export class SwingverseEngine {
     }
 
     if (this.phase === 'playing') {
+      this.runSurvivalSec += dt;
+      if (this.damageFlash > 0) {
+        this.damageFlash = Math.max(0, this.damageFlash - dt * 2.4);
+      }
+
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       } else {
         const input = this.sampleInput();
+        const abilityStats = getAbilityStats(this.playerProgress.abilities);
+        this.player.maxHp = abilityStats.maxHp;
 
         if (
           !this.raceStarted &&
@@ -1334,29 +1568,41 @@ export class SwingverseEngine {
           this.traffic.getActiveVehicleColliders(),
           this.cityVisuals.getTrainColliders(),
           this.camPitch,
+          {
+            swingSpeedMult: abilityStats.swingSpeedMult,
+            brakePowerMult: abilityStats.brakePowerMult,
+            pushSpeedMs: abilityStats.pushSpeedMs,
+            hpRegenPerSec: abilityStats.hpRegenPerSec,
+          },
         );
 
-        // Apply Superhero Train / Vehicle Stopping Power deceleration, continuous hold-to-keep-stopped & sparks!
+        // Apply Superhero Train / Vehicle Stopping + Forward Pushing Power!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
           const res = this.cityVisuals.applyTrainBraking(
             events.brakingTargetId,
             events.brakingDecel,
             dt,
             events.brakingHoldStopped,
+            events.pushVelZ,
           );
-          if (res.speed > 0.25) {
+          if (this.player.pushingActive) {
+            this.stoppingPrompt = 'PUSHING METRO FORWARD! (HOLD LEFT CLICK + W)';
+            if (Math.random() < 0.72) {
+              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 7);
+            }
+          } else if (res.speed > 0.25) {
             this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
             if (Math.random() < 0.78) {
               this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 3, 8);
             }
           } else {
-            this.stoppingPrompt = 'METRO HELD AT 0 KM/H — RELEASE LEFT CLICK TO RESUME';
+            this.stoppingPrompt = 'METRO AT 0 KM/H — PRESS W / ↑ TO PUSH OR RELEASE';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(2);
             this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 26, 16);
             this.awardRewards(60, 50, 'METRO STOPPED! +50 COINS');
-            this.stoppingPrompt = 'METRO STOPPED! +50 COINS';
+            this.stoppingPrompt = 'METRO STOPPED! HOLD + W TO PUSH';
           }
         } else if (events.brakingTargetKind === 'vehicle' && events.brakingTargetId) {
           const res = this.traffic.applyVehicleBraking(
@@ -1364,36 +1610,149 @@ export class SwingverseEngine {
             events.brakingDecel,
             dt,
             events.brakingHoldStopped,
+            events.pushVelZ,
           );
-          if (res.speed > 0.25) {
+          if (this.player.pushingActive) {
+            this.stoppingPrompt = 'PUSHING VEHICLE FORWARD! (HOLD LEFT CLICK + W)';
+          } else if (res.speed > 0.25) {
             this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING VEHICLE!';
             if (Math.random() < 0.58) {
               this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 5);
             }
           } else {
-            this.stoppingPrompt = 'VEHICLE HELD — RELEASE LEFT CLICK TO RESUME';
+            this.stoppingPrompt = 'VEHICLE HELD — PRESS W / ↑ TO PUSH OR RELEASE';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(1);
             this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.9, this.player.pos.z, 16, 12);
             this.awardRewards(20, 15, 'VEHICLE STOPPED! +15 COINS');
-            this.stoppingPrompt = 'VEHICLE STOPPED! +15 COINS';
+            this.stoppingPrompt = 'VEHICLE STOPPED! HOLD + W TO PUSH';
           }
+        } else if (this.player.wallClinging) {
+          this.stoppingPrompt = 'WALL CLINGING — RELEASE OR SPACE TO WALL-JUMP';
         } else if (events.canBraceTargetKind === 'train') {
           this.stoppingPrompt = 'HOLD LEFT CLICK — STOP ONCOMING METRO!';
         } else if (events.canBraceTargetKind === 'vehicle') {
           this.stoppingPrompt = 'HOLD LEFT CLICK — STOP VEHICLE!';
+        } else if (events.canWallCling && !this.player.grounded) {
+          this.stoppingPrompt = 'HOLD LEFT CLICK — CLING TO BUILDING WALL';
         } else if (this.player.stoppingActive) {
           this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING!';
         } else {
           this.stoppingPrompt = null;
         }
 
+        if (events.hpDamageTaken > 0) {
+          this.damageFlash = 1.0;
+          this.lastDamageCause = events.hpDamageCause ?? this.lastDamageCause;
+          this.audio.playPlayerDamage();
+        }
+
+        // Smart Context Left-Click Melee Combat when near Dr. Doom or Latverian Witches
+        if (input.attackJustPressed && events.brakingTargetKind === 'none' && !this.player.wallClinging) {
+          const melee = performPlayerMeleeAttack(
+            this.combat,
+            this.player,
+            this.player.yaw,
+            abilityStats.meleeDamage,
+            abilityStats.meleeStaggerSec,
+          );
+          if (melee.hit) {
+            this.audio.playMeleeHit(melee.comboStep);
+            if (melee.hitPos) {
+              this.spawnBurst(melee.hitPos.x, melee.hitPos.y, melee.hitPos.z, melee.comboStep >= 3 ? 16 : 9, 13);
+            }
+            if (melee.comboStep >= 3) {
+              this.hitstopTimer = 0.032;
+            }
+            if (melee.targetDefeated && melee.targetName) {
+              this.awardRewards(45, 65, `${melee.targetName} DEFEATED`);
+              this.actionBanner = `${melee.targetName} DEFEATED!`;
+              this.actionBannerTimer = 2.0;
+            }
+          }
+        }
+
+        // Right-Click Web-Shooter Stun Blast!
+        if (input.webShotJustPressed) {
+          const fired = firePlayerWebBlast(
+            this.combat,
+            this.player,
+            this.player.yaw,
+            this.camPitch,
+            abilityStats.webCooldownSec,
+          );
+          if (fired) {
+            this.audio.playWebFire();
+          }
+        }
+
+        // Step Dr. Doom & 3 Latverian Witches Boss Encounter Simulation
+        const combatEvents = stepCombatSimulation(
+          this.combat,
+          this.player,
+          dt,
+          this.simTime,
+          abilityStats,
+          this.course.id === 'freeroam',
+        );
+        if (combatEvents.waveSpawned !== null) {
+          this.audio.playBossSpawn();
+        }
+        if (combatEvents.arcaneCastCount > 0) {
+          this.audio.playArcaneCast();
+        }
+        if (combatEvents.webTrapHitCount > 0) {
+          this.audio.playWebTrapHit();
+          this.awardRewards(15, 20, 'WEB TRAP');
+        }
+        if (combatEvents.playerDamageTaken > 0) {
+          this.damageFlash = 1.0;
+          this.lastDamageCause = combatEvents.playerDamageCause ?? "Dr. Doom's Arcane Magic";
+          this.audio.playPlayerDamage();
+          this.player.cameraTrauma = Math.min(1, this.player.cameraTrauma + 0.42);
+          if (combatEvents.playerKnockbackVel) {
+            this.player.vel.x = combatEvents.playerKnockbackVel.x;
+            this.player.vel.y = Math.max(this.player.vel.y, combatEvents.playerKnockbackVel.y);
+            this.player.vel.z = combatEvents.playerKnockbackVel.z;
+            this.player.grounded = false;
+          }
+        }
+        if (combatEvents.waveCleared !== null) {
+          this.awardRewards(
+            combatEvents.xpRewarded,
+            combatEvents.coinsRewarded,
+            `WAVE ${combatEvents.waveCleared} CLEARED`,
+          );
+          this.audio.playCourseComplete();
+        }
+        if (combatEvents.bannerText) {
+          this.actionBanner = combatEvents.bannerText;
+          this.actionBannerTimer = 2.8;
+        }
+
+        // Check Spider-Man Defeat (0 HP -> AAA Game Over Screen!)
+        if (this.player.hp <= 0) {
+          this.phase = 'gameover';
+          this.clearInputs();
+          this.exitPointerLock();
+          this.audio.updateWind(0, false);
+          this.emitHud(true);
+          this.callbacks.onPlayerDefeated({
+            cause: this.lastDamageCause,
+            survivalSec: this.runSurvivalSec,
+            wavesCleared: this.combat.wavesCleared,
+            villainsDefeated: this.combat.totalVillainsDefeated,
+            topSpeedKmh: Math.round(this.player.topSpeedKmh),
+            coinsEarned: this.runCoinsEarned,
+          });
+        }
+
         if (events.trainCarryHit) {
           this.audio.playLanding(28);
           this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z, 18, 14);
-          this.actionBanner = 'METRO TRAIN COLLISION! HOLD LEFT CLICK NEXT TIME';
-          this.actionBannerTimer = 2.2;
+          this.actionBanner = 'METRO TRAIN COLLISION! (-14 HP · HOLD LEFT CLICK TO STOP)';
+          this.actionBannerTimer = 2.4;
         } else if (events.trainCarryActive && Math.random() < 0.72) {
           this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.6, this.player.pos.z, 2, 9);
         }
@@ -1533,7 +1892,8 @@ export class SwingverseEngine {
       }
     }
 
-    // Update Spider-Man rig, rooftop/street contact shadow, web silk lines, particles & camera
+    // Update Dr. Doom & Witches 3D rigs, Spider-Man rig, shadow, webs, particles & camera
+    this.combatVisuals.sync(this.combat, this.simTime, dt);
     this.spiderMan.updatePose(this.player, this.simTime, dt);
     this.shadowDisc.visible = this.player.grounded;
     if (this.player.grounded) {
@@ -1578,6 +1938,7 @@ export class SwingverseEngine {
     window.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -1588,6 +1949,7 @@ export class SwingverseEngine {
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
     this.traffic.dispose();
+    this.combatVisuals.dispose();
     this.spiderMan.dispose();
     this.audio.dispose();
 

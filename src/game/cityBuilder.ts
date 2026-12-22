@@ -51,6 +51,7 @@ export interface CityVisuals {
     decel: number,
     dt: number,
     holdStopped?: boolean,
+    pushVelZ?: number,
   ) => { stoppedNow: boolean; speed: number };
   setBoundaryIntensity: (alpha: number, simTime: number) => void;
   setUnlockedRadius: (radiusM: number, playerLevel: number) => void;
@@ -69,6 +70,7 @@ interface AutonomousTrainState {
   dwellTimer: number;
   heroHoldTimer: number;
   heroBrakedThisFrame: boolean;
+  heroPushVelZ: number;
   stopRewarded: boolean;
   lastStationId: string;
 }
@@ -1103,6 +1105,7 @@ export function buildCityScene(
       dwellTimer: 0,
       heroHoldTimer: 0,
       heroBrakedThisFrame: false,
+      heroPushVelZ: 0,
       stopRewarded: false,
       lastStationId: '',
     },
@@ -1117,6 +1120,7 @@ export function buildCityScene(
       dwellTimer: 0,
       heroHoldTimer: 0,
       heroBrakedThisFrame: false,
+      heroPushVelZ: 0,
       stopRewarded: false,
       lastStationId: '',
     },
@@ -1131,6 +1135,7 @@ export function buildCityScene(
       dwellTimer: 0,
       heroHoldTimer: 0,
       heroBrakedThisFrame: false,
+      heroPushVelZ: 0,
       stopRewarded: false,
       lastStationId: '',
     },
@@ -1153,6 +1158,8 @@ export function buildCityScene(
     vz: 0,
     speed: t.speed,
     dir: t.dir,
+    dirX: 0,
+    dirZ: t.dir,
   }));
   const liveTrainMapPoints: LiveTrainMapPoint[] = trainStates.map((t) => ({
     id: t.id,
@@ -1168,18 +1175,22 @@ export function buildCityScene(
     decel: number,
     dt: number,
     holdStopped = true,
+    pushVelZ = 0,
   ): { stoppedNow: boolean; speed: number } => {
     for (let i = 0; i < trainStates.length; i++) {
       const tr = trainStates[i];
       if (tr.id !== trainId) continue;
       tr.heroBrakedThisFrame = true;
       tr.speed = Math.max(0, tr.speed - decel * dt);
-      if (tr.speed <= 0.25) {
+      if (tr.speed <= 0.35) {
         tr.speed = 0;
         if (holdStopped) {
           // Continuously refresh 3.0s post-release wait timer so train stays at 0 km/h
           // indefinitely as long as Left Click remains held!
           tr.heroHoldTimer = 3.0;
+        }
+        if (Math.abs(pushVelZ) > 0.1) {
+          tr.heroPushVelZ = pushVelZ;
         }
         const stoppedNow = !tr.stopRewarded;
         tr.stopRewarded = true;
@@ -1199,8 +1210,11 @@ export function buildCityScene(
       const tr = trainStates[i];
 
       if (tr.heroBrakedThisFrame) {
-        // Actively braced by player: stay cleanly at 0 km/h when stopped, or decelerate smoothly
-        if (tr.speed > 0.05) {
+        // Actively braced or pushed by player: stay cleanly at 0 km/h when stopped, push along track if W held, or decelerate smoothly
+        if (Math.abs(tr.heroPushVelZ) > 0.1) {
+          tr.speed = 0;
+          tr.z += tr.heroPushVelZ * safeDt;
+        } else if (tr.speed > 0.05) {
           tr.z += tr.dir * tr.speed * safeDt;
         } else {
           tr.speed = 0;
@@ -1253,6 +1267,7 @@ export function buildCityScene(
       }
 
       tr.heroBrakedThisFrame = false;
+      tr.heroPushVelZ = 0;
 
       // Clamp cleanly within active corridor
       if (tr.z < minStZ - 20) {
@@ -1289,6 +1304,8 @@ export function buildCityScene(
       col.vz = vz;
       col.speed = tr.speed;
       col.dir = tr.dir;
+      col.dirX = sinY * tr.dir;
+      col.dirZ = cosY * tr.dir;
 
       const gps = worldToLatLng(tx, tr.z);
       const mp = liveTrainMapPoints[i];

@@ -1,8 +1,199 @@
 import { DEFAULT_SKIN_ID, getSkinById, isValidSkinId } from './skins';
-import type { PlayerProgress, SkinId, UnlockMilestone } from './types';
+import type { AbilityKey, AbilityLevels, PlayerProgress, SkinId, UnlockMilestone } from './types';
 
 export const PROGRESS_STORAGE_KEY = 'spiderverse_dhaka_progress_v3';
 const LEGACY_PROGRESS_STORAGE_KEY = 'spiderverse_dhaka_progress_v2';
+
+export const MAX_ABILITY_LEVEL = 5;
+export const ABILITY_UPGRADE_COSTS = [0, 200, 450, 800, 1250] as const;
+
+export interface AbilityDefinition {
+  key: AbilityKey;
+  name: string;
+  subtitle: string;
+  accent: string;
+  levelSummary: (level: number) => string;
+}
+
+export const ABILITY_DEFINITIONS: AbilityDefinition[] = [
+  {
+    key: 'maxHealth',
+    name: 'Max Health (HP)',
+    subtitle: 'Expands Spider-Man HP & boosts out-of-combat recovery',
+    accent: '#ef4444',
+    levelSummary: (lvl) => {
+      const stats = getAbilityStats({ maxHealth: lvl, meleePower: 1, webMastery: 1, strengthAgility: 1 });
+      return `${stats.maxHp} HP · +${stats.hpRegenPerSec.toFixed(1)} HP/s Regen`;
+    },
+  },
+  {
+    key: 'meleePower',
+    name: 'Melee Combat Power',
+    subtitle: 'Boosts Left-Click 3-hit combo damage & boss stagger force',
+    accent: '#f59e0b',
+    levelSummary: (lvl) => {
+      const stats = getAbilityStats({ maxHealth: 1, meleePower: lvl, webMastery: 1, strengthAgility: 1 });
+      return `${stats.meleeDamage} DMG · ${Math.round(stats.meleeStaggerMult * 100)}% Stagger`;
+    },
+  },
+  {
+    key: 'webMastery',
+    name: 'Web-Trap Mastery',
+    subtitle: 'Longer Right-Click web immobilization & faster recharge',
+    accent: '#38bdf8',
+    levelSummary: (lvl) => {
+      const stats = getAbilityStats({ maxHealth: 1, meleePower: 1, webMastery: lvl, strengthAgility: 1 });
+      return `${stats.webStunSec.toFixed(1)}s Stun · ${stats.webCooldownSec.toFixed(1)}s CD`;
+    },
+  },
+  {
+    key: 'strengthAgility',
+    name: 'Super Strength & Agility',
+    subtitle: 'Higher swing speed, stronger train braking & faster pushing',
+    accent: '#10b981',
+    levelSummary: (lvl) => {
+      const stats = getAbilityStats({ maxHealth: 1, meleePower: 1, webMastery: 1, strengthAgility: lvl });
+      return `+${Math.round((stats.swingSpeedMult - 1) * 100)}% Speed · ${stats.pushSpeedMs.toFixed(1)} m/s Push`;
+    },
+  },
+];
+
+export const DEFAULT_ABILITIES: AbilityLevels = {
+  maxHealth: 1,
+  meleePower: 1,
+  webMastery: 1,
+  strengthAgility: 1,
+};
+
+export interface ComputedAbilityStats {
+  maxHp: number;
+  hpRegenPerSec: number;
+  meleeDamage: number;
+  meleeStaggerMult: number;
+  meleeStaggerSec: number;
+  webStunSec: number;
+  webCooldownSec: number;
+  swingSpeedMult: number;
+  brakePowerMult: number;
+  pushSpeedMs: number;
+}
+
+export type AbilityStats = ComputedAbilityStats;
+
+function clampAbilityLevel(raw: unknown): number {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 1;
+  return Math.max(1, Math.min(MAX_ABILITY_LEVEL, n));
+}
+
+export function sanitizeAbilities(raw?: Partial<AbilityLevels>): AbilityLevels {
+  return {
+    maxHealth: clampAbilityLevel(raw?.maxHealth),
+    meleePower: clampAbilityLevel(raw?.meleePower),
+    webMastery: clampAbilityLevel(raw?.webMastery),
+    strengthAgility: clampAbilityLevel(raw?.strengthAgility),
+  };
+}
+
+export function getAbilityStats(abilities: AbilityLevels): ComputedAbilityStats {
+  const hpTable = [100, 130, 160, 200, 250];
+  const regenTable = [2.4, 3.8, 5.2, 7.0, 9.5];
+  const dmgTable = [22, 31, 42, 56, 74];
+  const staggerTable = [1.0, 1.15, 1.3, 1.48, 1.68];
+  const stunTable = [2.6, 3.0, 3.4, 3.9, 4.5];
+  const cdTable = [3.0, 2.5, 2.1, 1.7, 1.3];
+  const speedTable = [1.0, 1.08, 1.16, 1.24, 1.32];
+  const brakeTable = [1.0, 1.12, 1.24, 1.38, 1.54];
+  const pushTable = [7.5, 9.5, 11.8, 14.2, 17.0];
+
+  const hi = clampAbilityLevel(abilities.maxHealth) - 1;
+  const mi = clampAbilityLevel(abilities.meleePower) - 1;
+  const wi = clampAbilityLevel(abilities.webMastery) - 1;
+  const si = clampAbilityLevel(abilities.strengthAgility) - 1;
+
+  return {
+    maxHp: hpTable[hi],
+    hpRegenPerSec: regenTable[hi],
+    meleeDamage: dmgTable[mi],
+    meleeStaggerMult: staggerTable[mi],
+    meleeStaggerSec: Number((0.85 * staggerTable[mi]).toFixed(2)),
+    webStunSec: stunTable[wi],
+    webCooldownSec: cdTable[wi],
+    swingSpeedMult: speedTable[si],
+    brakePowerMult: brakeTable[si],
+    pushSpeedMs: pushTable[si],
+  };
+}
+
+export function getAbilityUpgradeCost(currentLevel: number): number {
+  const clamped = clampAbilityLevel(currentLevel);
+  if (clamped >= MAX_ABILITY_LEVEL) return 0;
+  return ABILITY_UPGRADE_COSTS[clamped];
+}
+
+export function getAvailableSkillPoints(progress: PlayerProgress): number {
+  return Math.max(0, progress.level - Math.max(0, Math.floor(progress.spentSkillPoints ?? 0)));
+}
+
+export function canUpgradeAbility(
+  progress: PlayerProgress,
+  key: AbilityKey,
+  useSkillPoint = false,
+): boolean {
+  const cur = clampAbilityLevel(progress.abilities[key]);
+  if (cur >= MAX_ABILITY_LEVEL) return false;
+  if (useSkillPoint) {
+    return getAvailableSkillPoints(progress) > 0;
+  }
+  return progress.coins >= getAbilityUpgradeCost(cur);
+}
+
+export function upgradeAbility(
+  progress: PlayerProgress,
+  key: AbilityKey,
+  preferSkillPoint = false,
+): { progress: PlayerProgress; upgraded: boolean; usedSkillPoint: boolean } {
+  const cur = clampAbilityLevel(progress.abilities[key]);
+  if (cur >= MAX_ABILITY_LEVEL) {
+    return { progress, upgraded: false, usedSkillPoint: false };
+  }
+  const hasSp = getAvailableSkillPoints(progress) > 0;
+  const cost = getAbilityUpgradeCost(cur);
+
+  if (preferSkillPoint && hasSp) {
+    const nextProgress = createProgressFromXp(progress.xp, {
+      coins: progress.coins,
+      ownedSkins: progress.ownedSkins,
+      equippedSkinId: progress.equippedSkinId,
+      abilities: { ...progress.abilities, [key]: cur + 1 },
+      spentSkillPoints: progress.spentSkillPoints + 1,
+    });
+    return { progress: nextProgress, upgraded: true, usedSkillPoint: true };
+  }
+
+  if (progress.coins >= cost) {
+    const nextProgress = createProgressFromXp(progress.xp, {
+      coins: progress.coins - cost,
+      ownedSkins: progress.ownedSkins,
+      equippedSkinId: progress.equippedSkinId,
+      abilities: { ...progress.abilities, [key]: cur + 1 },
+      spentSkillPoints: progress.spentSkillPoints,
+    });
+    return { progress: nextProgress, upgraded: true, usedSkillPoint: false };
+  }
+
+  if (hasSp) {
+    const nextProgress = createProgressFromXp(progress.xp, {
+      coins: progress.coins,
+      ownedSkins: progress.ownedSkins,
+      equippedSkinId: progress.equippedSkinId,
+      abilities: { ...progress.abilities, [key]: cur + 1 },
+      spentSkillPoints: progress.spentSkillPoints + 1,
+    });
+    return { progress: nextProgress, upgraded: true, usedSkillPoint: true };
+  }
+
+  return { progress, upgraded: false, usedSkillPoint: false };
+}
 
 /**
  * Progressive Dhaka Circular Map Unlock Milestones centered on Shewrapara Metro Station (23.7909°N, 90.3755°E).
@@ -126,7 +317,13 @@ export function getBoundaryLockNotice(level: number): string {
 
 export function createProgressFromXp(
   xp: number,
-  extras?: { coins?: number; ownedSkins?: SkinId[]; equippedSkinId?: SkinId },
+  extras?: {
+    coins?: number;
+    ownedSkins?: SkinId[];
+    equippedSkinId?: SkinId;
+    abilities?: Partial<AbilityLevels>;
+    spentSkillPoints?: number;
+  },
 ): PlayerProgress {
   const level = computeLevelFromXp(xp);
   const radiusM = getUnlockedRadiusM(level);
@@ -148,6 +345,8 @@ export function createProgressFromXp(
     coins: Math.max(0, Math.floor(extras?.coins ?? 0)),
     ownedSkins,
     equippedSkinId,
+    abilities: sanitizeAbilities(extras?.abilities),
+    spentSkillPoints: Math.max(0, Math.floor(extras?.spentSkillPoints ?? 0)),
   };
 }
 
@@ -160,6 +359,8 @@ export function addXpAndCoins(
     coins: progress.coins + Math.max(0, Math.floor(coinDelta)),
     ownedSkins: progress.ownedSkins,
     equippedSkinId: progress.equippedSkinId,
+    abilities: progress.abilities,
+    spentSkillPoints: progress.spentSkillPoints,
   });
 }
 
@@ -184,6 +385,8 @@ export function purchaseSkin(
     coins: progress.coins - skin.cost,
     ownedSkins: [...progress.ownedSkins, skinId],
     equippedSkinId: skinId,
+    abilities: progress.abilities,
+    spentSkillPoints: progress.spentSkillPoints,
   });
   return { progress: nextProgress, purchased: true };
 }
@@ -211,7 +414,18 @@ export function loadPlayerProgress(): PlayerProgress {
     const equippedSkinId = isValidSkinId(parsed.equippedSkinId)
       ? parsed.equippedSkinId
       : DEFAULT_SKIN_ID;
-    return createProgressFromXp(xp, { coins, ownedSkins, equippedSkinId });
+    const abilities = sanitizeAbilities(parsed.abilities);
+    const spentSkillPoints =
+      typeof parsed.spentSkillPoints === 'number' && Number.isFinite(parsed.spentSkillPoints)
+        ? Math.max(0, Math.floor(parsed.spentSkillPoints))
+        : 0;
+    return createProgressFromXp(xp, {
+      coins,
+      ownedSkins,
+      equippedSkinId,
+      abilities,
+      spentSkillPoints,
+    });
   } catch {
     return createProgressFromXp(0);
   }
@@ -224,3 +438,4 @@ export function savePlayerProgress(progress: PlayerProgress): void {
     // ignore storage quota errors
   }
 }
+

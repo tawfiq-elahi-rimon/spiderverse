@@ -1,4 +1,4 @@
-import { Map as MapIcon, Play, RotateCcw, Shield, Sliders, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { Map as MapIcon, Play, RotateCcw, Shield, Skull, Sliders, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { BUILTIN_COURSES, SKY_PRESET_ORDER, SKY_PRESETS } from '../game/courses';
 import type { CourseId, GraphicsQuality, SkyPresetId } from '../game/types';
 
@@ -9,9 +9,13 @@ interface PauseModalProps {
   graphicsQuality: GraphicsQuality;
   muted: boolean;
   customCheckpointCount: number;
+  availableSkillPoints?: number;
+  bossActive?: boolean;
   onResume: () => void;
   onRestart: () => void;
   onOpenSuitShop: () => void;
+  onOpenAbilities: () => void;
+  onTriggerBoss?: () => void;
   onOpenZones: () => void;
   onOpenFullMap?: () => void;
   onSelectCourse: (id: CourseId) => void;
@@ -34,9 +38,13 @@ export function PauseModal({
   graphicsQuality,
   muted,
   customCheckpointCount,
+  availableSkillPoints = 0,
+  bossActive = false,
   onResume,
   onRestart,
   onOpenSuitShop,
+  onOpenAbilities,
+  onTriggerBoss,
   onOpenZones,
   onOpenFullMap,
   onSelectCourse,
@@ -59,7 +67,7 @@ export function PauseModal({
             <div className="text-[10px] font-semibold tracking-[0.22em] uppercase text-[#f59e0b]">
               SPIDERVERSE · DHAKA — BEGUM ROKEYA SARANI
             </div>
-            <h2 className="mt-1 font-['Barlow_Condensed'] text-3xl sm:text-4xl font-black tracking-wide uppercase text-white leading-none">
+            <h2 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-wide uppercase text-white leading-none">
               {isSettingsOnly ? 'SETTINGS & CONTROLS' : 'PAUSED'}
             </h2>
             <div className="text-xs text-white/60 mt-1">
@@ -94,7 +102,7 @@ export function PauseModal({
 
         {/* Primary Action Buttons (in Pause Mode) */}
         {!isSettingsOnly && (
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 mt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
             <button
               type="button"
               onClick={onResume}
@@ -104,14 +112,32 @@ export function PauseModal({
               <Play className="w-3.5 h-3.5 fill-current" />
               Resume
             </button>
+            <button
+              type="button"
+              onClick={onOpenAbilities}
+              data-testid="pause-abilities-btn"
+              className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/55 font-bold text-xs tracking-wider uppercase text-emerald-200 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+              Abilities{availableSkillPoints > 0 ? ` (+${availableSkillPoints})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSuitShop}
+              data-testid="pause-suit-shop"
+              className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25 border border-[#f59e0b]/45 font-semibold text-xs tracking-wider uppercase text-[#fbbf24] cursor-pointer"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              Suits
+            </button>
             {onOpenFullMap && (
               <button
                 type="button"
                 onClick={onOpenFullMap}
                 data-testid="pause-live-map"
-                className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/55 font-bold text-xs tracking-wider uppercase text-emerald-200 cursor-pointer"
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/45 font-bold text-xs tracking-wider uppercase text-sky-200 cursor-pointer"
               >
-                <MapIcon className="w-3.5 h-3.5 text-emerald-300" />
+                <MapIcon className="w-3.5 h-3.5 text-sky-300" />
                 Live Map (M)
               </button>
             )}
@@ -125,21 +151,23 @@ export function PauseModal({
             </button>
             <button
               type="button"
-              onClick={onOpenSuitShop}
-              data-testid="pause-suit-shop"
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25 border border-[#f59e0b]/45 font-semibold text-xs tracking-wider uppercase text-[#fbbf24] cursor-pointer"
-            >
-              <Shield className="w-3.5 h-3.5" />
-              Suits
-            </button>
-            <button
-              type="button"
               onClick={onOpenZones}
               className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-white/5 hover:bg-white/10 border border-white/15 font-semibold text-xs tracking-wider uppercase text-white/90 cursor-pointer"
             >
               <MapIcon className="w-3.5 h-3.5 text-[#f59e0b]" />
               Zones
             </button>
+            {onTriggerBoss && !bossActive && courseId === 'freeroam' && (
+              <button
+                type="button"
+                onClick={onTriggerBoss}
+                data-testid="pause-summon-boss"
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-400/60 font-bold text-xs tracking-wider uppercase text-emerald-300 cursor-pointer"
+              >
+                <Skull className="w-3.5 h-3.5" />
+                Summon Doom
+              </button>
+            )}
             <button
               type="button"
               onClick={onReturnTitle}
@@ -246,12 +274,16 @@ export function PauseModal({
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 text-[11px]">
             <div className="flex justify-between gap-2">
-              <span className="text-white/60">Move / Wall-Run</span>
-              <span className="font-mono font-bold text-white">W A S D</span>
+              <span className="text-white/60">Move / Push</span>
+              <span className="font-mono font-bold text-white">W A S D / ↑↓←→</span>
             </div>
             <div className="flex justify-between gap-2">
-              <span className="text-white/60">Sprint / Reel-In</span>
-              <span className="font-mono font-bold text-white">SHIFT</span>
+              <span className="text-white/60">Melee / Cling / Stop</span>
+              <span className="font-mono font-bold text-[#fbbf24]">L-CLICK</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-white/60">Web-Trap Stun</span>
+              <span className="font-mono font-bold text-sky-300">R-CLICK</span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-white/60">Web-Swing</span>
@@ -262,8 +294,8 @@ export function PauseModal({
               <span className="font-mono font-bold text-sky-300">SPACE</span>
             </div>
             <div className="flex justify-between gap-2">
-              <span className="text-white/60">Stop Train / Vehicle</span>
-              <span className="font-mono font-bold text-[#fbbf24]">HOLD L-CLICK</span>
+              <span className="text-white/60">Sprint / Reel-In</span>
+              <span className="font-mono font-bold text-white">SHIFT</span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-white/60">Full Live Map</span>
@@ -274,12 +306,8 @@ export function PauseModal({
               <span className="font-mono font-bold text-[#f59e0b]">HOLD Q</span>
             </div>
             <div className="flex justify-between gap-2">
-              <span className="text-white/60">360° Camera</span>
-              <span className="font-mono font-bold text-white">MOUSE</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-white/60">Pause / Resume</span>
-              <span className="font-mono font-bold text-[#f59e0b]">ESC</span>
+              <span className="text-white/60">360° Camera / Pause</span>
+              <span className="font-mono font-bold text-white">MOUSE / ESC</span>
             </div>
           </div>
         </div>

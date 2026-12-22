@@ -13,6 +13,7 @@ interface MovingVehicle {
   baseSpeed: number;
   heroHoldTimer: number;
   heroBrakedThisFrame: boolean;
+  heroPushVelZ: number;
   stopRewarded: boolean;
   length: number;
   width: number;
@@ -28,6 +29,7 @@ export interface DhakaTrafficSystem {
     decel: number,
     dt: number,
     holdStopped?: boolean,
+    pushVelZ?: number,
   ) => { stoppedNow: boolean; speed: number };
   setQuality: (quality: GraphicsQuality) => void;
   setLightingMood: (isNightOrSunset: boolean) => void;
@@ -192,7 +194,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   const initSpan = 960;
 
   const pushVehicle = (
-    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame' | 'stopRewarded'>,
+    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame' | 'heroPushVelZ' | 'stopRewarded'>,
   ) => {
     vehicles.push({
       ...v,
@@ -200,6 +202,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       baseSpeed: v.speed,
       heroHoldTimer: 0,
       heroBrakedThisFrame: false,
+      heroPushVelZ: 0,
       stopRewarded: false,
     });
   };
@@ -325,16 +328,20 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     decel: number,
     dt: number,
     holdStopped = true,
+    pushVelZ = 0,
   ): { stoppedNow: boolean; speed: number } => {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.id !== vehicleId) continue;
       v.heroBrakedThisFrame = true;
       v.speed = Math.max(0, v.speed - decel * dt);
-      if (v.speed <= 0.25) {
+      if (v.speed <= 0.35) {
         v.speed = 0;
         if (holdStopped) {
           v.heroHoldTimer = 3.0;
+        }
+        if (Math.abs(pushVelZ) > 0.1) {
+          v.heroPushVelZ = pushVelZ;
         }
         const stoppedNow = !v.stopRewarded;
         v.stopRewarded = true;
@@ -403,22 +410,30 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       }
 
       if (v.heroBrakedThisFrame) {
-        // Actively braced by player: stay stopped if at 0, otherwise creep down under braking
-        if (v.speed <= 0.05) {
+        // Actively braced or pushed by player: stay stopped at 0, push if W held, or creep down under braking
+        if (Math.abs(v.heroPushVelZ) > 0.1) {
           v.speed = 0;
+          v.z += v.heroPushVelZ * dt;
+        } else if (v.speed <= 0.05) {
+          v.speed = 0;
+        } else {
+          v.z += v.direction * v.speed * dt;
         }
       } else if (v.heroHoldTimer > 0) {
         v.heroHoldTimer = Math.max(0, v.heroHoldTimer - dt);
         v.speed = 0;
-      } else if (v.speed < v.baseSpeed) {
-        v.speed = Math.min(v.baseSpeed, v.speed + 7.5 * dt);
-        if (v.speed > v.baseSpeed * 0.45) {
-          v.stopRewarded = false;
+      } else {
+        if (v.speed < v.baseSpeed) {
+          v.speed = Math.min(v.baseSpeed, v.speed + 7.5 * dt);
+          if (v.speed > v.baseSpeed * 0.45) {
+            v.stopRewarded = false;
+          }
         }
+        v.z += v.direction * v.speed * dt;
       }
       v.heroBrakedThisFrame = false;
+      v.heroPushVelZ = 0;
 
-      v.z += v.direction * v.speed * dt;
       if (v.z < clampedZ - halfWindow) v.z += halfWindow * 2;
       if (v.z > clampedZ + halfWindow) v.z -= halfWindow * 2;
 
@@ -429,7 +444,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
 
-      // Populate zero-GC moving vehicle collider for realistic collision, knockback & hero stopping
+      // Populate zero-GC moving vehicle collider for realistic collision, knockback & hero stopping/pushing
       const col = colliderPool[i];
       col.x = x;
       col.y = v.height * 0.5;
@@ -437,6 +452,8 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       col.vx = sinH * v.speed;
       col.vz = cosH * v.speed;
       col.speed = v.speed;
+      col.dirX = sinH;
+      col.dirZ = cosH;
       activeColliders.push(col);
 
       if (v.kind === 'bus') {

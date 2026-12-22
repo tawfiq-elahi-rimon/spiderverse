@@ -646,4 +646,196 @@ test('MRT-6 viaduct edges, overhead gantries, vault-zip, and flared pier wall-ru
   assert.ok(pierState.pos.y > 4.8, `Expected hero to climb upward along MRT-6 pier, got y=${pierState.pos.y}`);
 });
 
+test('v5.0 Diagonal-corridor Metro Rail stopping (zero clipping/HP loss) and forward pushing (Left Click + W)', () => {
+  // Diagonal MRT-6 corridor heading (~-13 deg)
+  const dirX = -0.22;
+  const dirZ = Math.sqrt(1 - dirX * dirX);
+  const train = {
+    id: 'mrt6-diag-1',
+    x: 0,
+    y: 14.32,
+    z: 0,
+    halfW: 1.65,
+    height: 4.15,
+    halfL: 52,
+    vx: dirX * 36,
+    vz: dirZ * 36,
+    speed: 36,
+    dir: 1 as const,
+    dirX,
+    dirZ,
+  };
+
+  // Position Spider-Man directly ahead of the diagonal nose at 54.8m along (dirX, dirZ)
+  const state = createInitialPlayerState(
+    { x: dirX * 54.8, y: 14.32, z: dirZ * 54.8 },
+    Math.atan2(-dirX, -dirZ),
+  );
+  const initialHp = state.hp;
+  const dt = 0.02;
+
+  // Step 1: Hold Left Click to brake diagonal train to 0 km/h with ZERO HP loss & ZERO nose clipping
+  for (let i = 0; i < 190; i++) {
+    train.x += dirX * train.speed * dt;
+    train.z += dirZ * train.speed * dt;
+    const ev = stepPlayerSimulation(
+      state,
+      emptyInput({ stopHeld: true }),
+      [],
+      [],
+      -1,
+      1.0 + i * dt,
+      dt,
+      DHAKA_LEVEL0_RADIUS_M,
+      [],
+      [train],
+    );
+    assert.equal(ev.hpDamageTaken, 0, 'Bracing Hero must take 0 HP damage from Metro train');
+    assert.equal(state.hp, initialHp, 'Hero HP must remain full while bracing');
+    assert.equal(state.stoppingActive, true);
+    const localForward = (state.pos.x - train.x) * dirX + (state.pos.z - train.z) * dirZ;
+    assert.ok(
+      localForward >= train.halfL + 1.5,
+      `Diagonal bracing hero clipped inside nose: localForward=${localForward.toFixed(2)}`,
+    );
+    train.speed = Math.max(0, train.speed - ev.brakingDecel * dt);
+    train.vx = dirX * train.speed;
+    train.vz = dirZ * train.speed;
+    if (train.speed === 0) break;
+  }
+  assert.equal(train.speed, 0, 'Expected diagonal Metro train to come to a complete 0 km/h stop');
+
+  // Step 2: While still holding Left Click, press W (forward) to PUSH the stopped Metro train forward!
+  const pushEv = stepPlayerSimulation(
+    state,
+    emptyInput({ stopHeld: true, forward: true }),
+    [],
+    [],
+    -1,
+    6.0,
+    dt,
+    DHAKA_LEVEL0_RADIUS_M,
+    [],
+    [train],
+  );
+  assert.equal(state.pushingActive, true, 'Expected pushingActive=true when holding Left Click + W on stopped train');
+  assert.ok(
+    Math.abs(pushEv.pushVelZ) > 3.0,
+    `Expected strong forward train push velocity, got pushVelZ=${pushEv.pushVelZ}`,
+  );
+});
+
+test('v5.0 Street vehicle stopping, forward pushing (Left Click + W), and gradual unblocked HP damage', () => {
+  const bus: VehicleCollider = {
+    id: 'bus-push-1',
+    kind: 'bus',
+    x: 11,
+    y: 1.7,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    speed: 0,
+    halfW: 1.6,
+    halfH: 1.8,
+    halfL: 4.8,
+    dirX: 0,
+    dirZ: 1,
+  };
+
+  // Pushing a stopped bus forward with Left Click + W
+  const pushState = createInitialPlayerState({ x: 11, y: 0, z: 6.5 }, Math.PI);
+  pushState.grounded = true;
+  const pushEv = stepPlayerSimulation(
+    pushState,
+    emptyInput({ stopHeld: true, forward: true }),
+    [],
+    [],
+    -1,
+    2.0,
+    0.016,
+    DHAKA_LEVEL0_RADIUS_M,
+    [bus],
+    [],
+  );
+  assert.equal(pushState.pushingActive, true, 'Expected pushingActive=true on stopped street bus');
+  assert.ok(Math.abs(pushEv.pushVelZ) > 4.0, `Expected non-zero bus pushVelZ, got ${pushEv.pushVelZ}`);
+
+  // Unblocked fast bus impact deals gradual HP damage (5-8 HP, never instant 1-shot)
+  const hitBus: VehicleCollider = { ...bus, id: 'bus-hit-1', z: 20, vz: 14, speed: 14 };
+  const victimState = createInitialPlayerState({ x: 11, y: 0, z: 20 }, 0);
+  victimState.grounded = true;
+  const startHp = victimState.hp;
+  const hitEv = stepPlayerSimulation(
+    victimState,
+    emptyInput(),
+    [],
+    [],
+    -1,
+    2.0,
+    0.016,
+    DHAKA_LEVEL0_RADIUS_M,
+    [hitBus],
+    [],
+  );
+  assert.equal(hitEv.vehicleHit, true);
+  assert.ok(
+    hitEv.hpDamageTaken >= 5 && hitEv.hpDamageTaken <= 10,
+    `Expected gradual traffic HP damage (5..10), got ${hitEv.hpDamageTaken}`,
+  );
+  assert.equal(victimState.hp, startHp - hitEv.hpDamageTaken);
+  assert.ok(victimState.hp > 85, 'Single vehicle hit must never one-shot Spider-Man');
+});
+
+test('v5.0 Building Wall-Clinging (Hold Left Click on any wall) holds zero gravity/sliding and allows SPACE wall-jump', () => {
+  const testWall = [
+    {
+      id: 'cling-tower',
+      x: 0,
+      z: -20,
+      width: 40,
+      depth: 10,
+      height: 180,
+      style: 'commercial' as const,
+      paletteIndex: 0,
+      hasWaterTank: false,
+      hasRoofHouse: false,
+      hasShopfront: false,
+      shopIndex: 0,
+      neighborhood: 'shewrapara' as const,
+      unlockLevel: 0,
+    },
+  ];
+
+  // Spider-Man airborne beside the south face (z = -15) at y = 32m, holding Left Click (stopHeld)
+  const state = createInitialPlayerState({ x: 0, y: 32, z: -13.6 }, Math.PI);
+  state.grounded = false;
+  state.vel = { x: 0, y: -9, z: 0 };
+
+  for (let i = 0; i < 30; i++) {
+    stepPlayerSimulation(state, emptyInput({ stopHeld: true }), testWall, [], -1, i * 0.016, 0.016);
+  }
+  assert.equal(state.wallClinging, true, 'Expected Spider-Man to cling firmly while holding Left Click');
+  assert.equal(state.vel.y, 0, 'Wall-clinging hero must have zero downward velocity');
+  assert.ok(
+    Math.abs(state.pos.y - 32) < 0.25,
+    `Wall-clinging hero must not slide down wall, y=${state.pos.y}`,
+  );
+
+  // Press SPACE while wall-clinging -> crisp wall-jump off the facade!
+  const jumpEv = stepPlayerSimulation(
+    state,
+    emptyInput({ stopHeld: true, jumpJustPressed: true }),
+    testWall,
+    [],
+    -1,
+    0.6,
+    0.016,
+  );
+  assert.equal(jumpEv.jumped, true, 'Expected SPACE while wall-clinging to trigger wall-jump');
+  assert.equal(state.wallClinging, false, 'Wall-jump must release wallClinging');
+  assert.ok(state.vel.y > 16, `Expected upward wall-jump impulse, got vy=${state.vel.y}`);
+  assert.ok(state.vel.z > 8, `Expected outward wall-jump push off south face (+Z), got vz=${state.vel.z}`);
+});
+
+
 

@@ -14,7 +14,9 @@ interface MobileTouchControlsProps {
       | 'diveStart'
       | 'diveEnd'
       | 'stopStart'
-      | 'stopEnd',
+      | 'stopEnd'
+      | 'attack'
+      | 'webShot',
   ) => void;
   onPause: () => void;
   swinging: boolean;
@@ -172,7 +174,27 @@ export function MobileTouchControls({
           </button>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onTouchAction('attack');
+            }}
+            className="w-13 h-13 rounded-full bg-amber-600/92 border border-amber-200/80 text-white text-[10px] font-black tracking-wider active:scale-95"
+          >
+            ATK
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onTouchAction('webShot');
+            }}
+            className="w-13 h-13 rounded-full bg-sky-500/92 border border-white/80 text-white text-[10px] font-black tracking-wider active:scale-95"
+          >
+            WEB
+          </button>
           <button
             type="button"
             onPointerDown={(e) => {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AbilitiesModal } from './components/AbilitiesModal';
 import { CompleteModal } from './components/CompleteModal';
 import { FullScreenDhakaMapModal } from './components/FullScreenDhakaMapModal';
 import { GameHud } from './components/GameHud';
+import { GameOverModal } from './components/GameOverModal';
 import { MapUnlockModal } from './components/MapUnlockModal';
 import { MobileTouchControls } from './components/MobileTouchControls';
 import { PauseModal } from './components/PauseModal';
@@ -14,13 +16,22 @@ import {
   loadBestTimes,
   SKY_PRESET_ORDER,
 } from './game/courses';
-import { getBoundaryLockNotice, getXpForNextLevel, loadPlayerProgress } from './game/progression';
+import {
+  getAbilityStats,
+  getAvailableSkillPoints,
+  getBoundaryLockNotice,
+  getXpForNextLevel,
+  loadPlayerProgress,
+} from './game/progression';
 import { SwingverseEngine } from './game/SwingverseEngine';
 import type {
+  AbilityKey,
   CourseId,
+  DefeatSummary,
   GamePhase,
   GraphicsQuality,
   HudSnapshot,
+  PlayerProgress,
   RunSummary,
   SkinId,
   SkyPresetId,
@@ -28,17 +39,23 @@ import type {
 
 function createInitialHud(): HudSnapshot {
   const prog = loadPlayerProgress();
+  const abilityStats = getAbilityStats(prog.abilities);
   return {
     speedKmh: 0,
     altitudeM: BUILTIN_COURSES.freeroam.startPos.y,
+    hp: abilityStats.maxHp,
+    maxHp: abilityStats.maxHp,
+    damageFlash: 0,
     swinging: false,
     diving: false,
     inWater: false,
     knockbackActive: false,
     stoppingActive: false,
+    pushingActive: false,
     stoppingTargetKind: 'none',
     stoppingPrompt: null,
     wallClimbing: false,
+    wallClinging: false,
     wallRunMode: 'none',
     grounded: true,
     swingChain: 0,
@@ -75,8 +92,22 @@ function createInitialHud(): HudSnapshot {
     nextLevelXp: getXpForNextLevel(prog.level),
     playerCoins: prog.coins,
     equippedSkinId: prog.equippedSkinId,
+    abilities: prog.abilities,
+    availableSkillPoints: getAvailableSkillPoints(prog),
     xpGainText: null,
     coinGainText: null,
+    bossActive: false,
+    bossWave: 0,
+    bossTitle: '',
+    bossHp: 0,
+    bossMaxHp: 1,
+    bossWebbedSec: 0,
+    witchesAlive: 0,
+    witchesTotal: 0,
+    bossMarkers: [],
+    bossIndicators: [],
+    webBlastCooldownNorm: 0,
+    combatComboCount: 0,
   };
 }
 
@@ -91,16 +122,27 @@ export default function App() {
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('high');
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
+  const [playerProgress, setPlayerProgress] = useState<PlayerProgress>(() => loadPlayerProgress());
   const [ownedSkins, setOwnedSkins] = useState<SkinId[]>(() => loadPlayerProgress().ownedSkins);
   const [bestTimes, setBestTimes] = useState<Partial<Record<CourseId, number>>>(() => loadBestTimes());
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
+  const [defeatSummary, setDefeatSummary] = useState<DefeatSummary | null>(null);
   const [customCheckpointCount, setCustomCheckpointCount] = useState(0);
   const [showStartupControls, setShowStartupControls] = useState(false);
   const [showZonesModal, setShowZonesModal] = useState(false);
   const [showFullMap, setShowFullMap] = useState(false);
   const [showSuitShop, setShowSuitShop] = useState(false);
+  const [showAbilitiesModal, setShowAbilitiesModal] = useState(false);
   const [showTitleSettings, setShowTitleSettings] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+
+  const syncProgressFromEngine = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const p = engine.getProgress();
+    setPlayerProgress({ ...p, abilities: { ...p.abilities }, ownedSkins: [...p.ownedSkins] });
+    setOwnedSkins([...p.ownedSkins]);
+  }, []);
 
   const triggerStartupControlsBanner = useCallback(() => {
     setShowStartupControls(true);
@@ -126,8 +168,14 @@ export default function App() {
     const engine = new SwingverseEngine(container, {
       onHudUpdate: (nextHud) => setHud(nextHud),
       onCourseComplete: (summary) => {
+        setDefeatSummary(null);
         setRunSummary(summary);
         setBestTimes(loadBestTimes());
+        setPhase('gameover');
+      },
+      onPlayerDefeated: (summary) => {
+        setRunSummary(null);
+        setDefeatSummary(summary);
         setPhase('gameover');
       },
       onPhaseRequest: (nextPhase) => {
@@ -135,9 +183,15 @@ export default function App() {
       },
     });
     engineRef.current = engine;
-    setOwnedSkins(engine.getProgress().ownedSkins);
+    const initialProg = engine.getProgress();
+    setPlayerProgress({
+      ...initialProg,
+      abilities: { ...initialProg.abilities },
+      ownedSkins: [...initialProg.ownedSkins],
+    });
+    setOwnedSkins([...initialProg.ownedSkins]);
 
-    // Support ?autostart=1 for instant gameplay testing
+    // Support ?autostart=1 for instant gameplay & boss testing
     if (new URLSearchParams(window.location.search).get('autostart') === '1') {
       engine.setCourse('freeroam');
       setPhase('playing');
@@ -159,8 +213,10 @@ export default function App() {
   const launchCourse = useCallback(
     (targetCourse: CourseId) => {
       setRunSummary(null);
+      setDefeatSummary(null);
       setShowZonesModal(false);
       setShowSuitShop(false);
+      setShowAbilitiesModal(false);
       setShowTitleSettings(false);
       setCourseId(targetCourse);
       engineRef.current?.audio.unlock();
@@ -179,6 +235,7 @@ export default function App() {
   const handleResume = useCallback(() => {
     setShowZonesModal(false);
     setShowSuitShop(false);
+    setShowAbilitiesModal(false);
     setShowTitleSettings(false);
     setPhase('playing');
     engineRef.current?.requestPointerLock();
@@ -186,14 +243,53 @@ export default function App() {
 
   const handlePause = useCallback(() => {
     engineRef.current?.exitPointerLock();
+    syncProgressFromEngine();
     setPhase('paused');
-  }, []);
+  }, [syncProgressFromEngine]);
 
   const handleOpenZonesFromGameplay = useCallback(() => {
     engineRef.current?.exitPointerLock();
     setPhase('paused');
     setShowZonesModal(true);
   }, []);
+
+  const handleOpenAbilities = useCallback(() => {
+    syncProgressFromEngine();
+    if (phase === 'playing') {
+      engineRef.current?.exitPointerLock();
+      setPhase('paused');
+    }
+    setShowZonesModal(false);
+    setShowSuitShop(false);
+    setShowFullMap(false);
+    setShowTitleSettings(false);
+    setShowAbilitiesModal(true);
+  }, [phase, syncProgressFromEngine]);
+
+  const handleUpgradeAbility = useCallback((key: AbilityKey, preferSkillPoint: boolean) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const res = engine.upgradeAbility(key, preferSkillPoint);
+    setPlayerProgress({
+      ...res.progress,
+      abilities: { ...res.progress.abilities },
+      ownedSkins: [...res.progress.ownedSkins],
+    });
+  }, []);
+
+  const handleTriggerBoss = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.audio.unlock();
+    engine.triggerBossEncounter();
+    if (phase === 'paused') {
+      setShowZonesModal(false);
+      setShowSuitShop(false);
+      setShowAbilitiesModal(false);
+      setPhase('playing');
+      engine.requestPointerLock();
+    }
+  }, [phase]);
 
   const handleOpenFullMap = useCallback(() => {
     engineRef.current?.exitPointerLock();
@@ -202,6 +298,7 @@ export default function App() {
     }
     setShowZonesModal(false);
     setShowSuitShop(false);
+    setShowAbilitiesModal(false);
     setShowTitleSettings(false);
     setShowFullMap(true);
   }, [phase]);
@@ -216,9 +313,11 @@ export default function App() {
       engineRef.current?.setCourse(id);
       if (phase === 'paused' || phase === 'gameover') {
         setRunSummary(null);
+        setDefeatSummary(null);
         setShowZonesModal(false);
         setShowFullMap(false);
         setShowSuitShop(false);
+        setShowAbilitiesModal(false);
         setPhase('playing');
         engineRef.current?.requestPointerLock();
         triggerStartupControlsBanner();
@@ -229,9 +328,11 @@ export default function App() {
 
   const handleRestart = useCallback(() => {
     setRunSummary(null);
+    setDefeatSummary(null);
     setShowZonesModal(false);
     setShowFullMap(false);
     setShowSuitShop(false);
+    setShowAbilitiesModal(false);
     engineRef.current?.restartRun();
     setPhase('playing');
     engineRef.current?.requestPointerLock();
@@ -271,14 +372,24 @@ export default function App() {
     if (!engineRef.current) return;
     const res = engineRef.current.buySkin(skinId);
     if (res.purchased) {
-      setOwnedSkins(res.progress.ownedSkins);
+      setOwnedSkins([...res.progress.ownedSkins]);
+      setPlayerProgress({
+        ...res.progress,
+        abilities: { ...res.progress.abilities },
+        ownedSkins: [...res.progress.ownedSkins],
+      });
     }
   }, []);
 
   const handleEquipSkin = useCallback((skinId: SkinId) => {
     if (!engineRef.current) return;
     const next = engineRef.current.equipSkin(skinId);
-    setOwnedSkins(next.ownedSkins);
+    setOwnedSkins([...next.ownedSkins]);
+    setPlayerProgress({
+      ...next,
+      abilities: { ...next.abilities },
+      ownedSkins: [...next.ownedSkins],
+    });
   }, []);
 
   const handleRotatePreview = useCallback((deltaRad: number) => {
@@ -320,6 +431,11 @@ export default function App() {
         if (showFullMap) {
           e.preventDefault();
           setShowFullMap(false);
+          return;
+        }
+        if (showAbilitiesModal) {
+          e.preventDefault();
+          setShowAbilitiesModal(false);
           return;
         }
         if (showSuitShop) {
@@ -364,6 +480,7 @@ export default function App() {
   }, [
     phase,
     showFullMap,
+    showAbilitiesModal,
     showSuitShop,
     showZonesModal,
     showTitleSettings,
@@ -399,8 +516,8 @@ export default function App() {
       {/* Full-viewport Three.js Dhaka WebGL Canvas */}
       <div ref={mountRef} className="w-full h-full" />
 
-      {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop is open for full 3D hero preview!) */}
-      {phase === 'title' && !showSuitShop && (
+      {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop or Abilities Modal is open) */}
+      {phase === 'title' && !showSuitShop && !showAbilitiesModal && (
         <TitleOverlay
           selectedCourse={courseId}
           skyPresetId={skyPresetId}
@@ -408,6 +525,7 @@ export default function App() {
           playerLevel={hud.playerLevel}
           playerXp={hud.playerXp}
           playerCoins={hud.playerCoins}
+          availableSkillPoints={hud.availableSkillPoints}
           equippedSkinId={hud.equippedSkinId}
           unlockedRadiusKm={hud.unlockedRadiusM / 1000}
           muted={muted}
@@ -416,6 +534,7 @@ export default function App() {
           onPlayNow={handlePlayNow}
           onSelectSky={handleSelectSky}
           onOpenSuitShop={() => setShowSuitShop(true)}
+          onOpenAbilities={handleOpenAbilities}
           onOpenZones={() => setShowZonesModal(true)}
           onOpenSettings={() => setShowTitleSettings(true)}
           onToggleMute={handleToggleMute}
@@ -434,6 +553,8 @@ export default function App() {
             quotaExceeded={quotaExceeded}
             onPause={handlePause}
             onOpenZones={handleOpenZonesFromGameplay}
+            onOpenAbilities={handleOpenAbilities}
+            onTriggerBoss={handleTriggerBoss}
             onOpenFullMap={handleOpenFullMap}
             onRestart={handleRestart}
             onCycleSky={handleCycleSky}
@@ -456,7 +577,8 @@ export default function App() {
       {(phase === 'paused' || (phase === 'title' && showTitleSettings)) &&
         !showZonesModal &&
         !showFullMap &&
-        !showSuitShop && (
+        !showSuitShop &&
+        !showAbilitiesModal && (
           <PauseModal
             mode={phase === 'title' ? 'settings' : 'pause'}
             courseId={courseId}
@@ -464,6 +586,8 @@ export default function App() {
             graphicsQuality={graphicsQuality}
             muted={muted}
             customCheckpointCount={customCheckpointCount}
+            availableSkillPoints={hud.availableSkillPoints}
+            bossActive={hud.bossActive}
             onResume={() => {
               if (phase === 'title') {
                 setShowTitleSettings(false);
@@ -473,6 +597,8 @@ export default function App() {
             }}
             onRestart={handleRestart}
             onOpenSuitShop={() => setShowSuitShop(true)}
+            onOpenAbilities={handleOpenAbilities}
+            onTriggerBoss={handleTriggerBoss}
             onOpenZones={() => setShowZonesModal(true)}
             onOpenFullMap={handleOpenFullMap}
             onSelectCourse={handleSelectCourse}
@@ -481,9 +607,11 @@ export default function App() {
             onToggleMute={handleToggleMute}
             onReturnTitle={() => {
               setRunSummary(null);
+              setDefeatSummary(null);
               setShowZonesModal(false);
               setShowFullMap(false);
               setShowSuitShop(false);
+              setShowAbilitiesModal(false);
               setShowTitleSettings(false);
               setPhase('title');
             }}
@@ -517,6 +645,15 @@ export default function App() {
         />
       )}
 
+      {/* Spider-Man Abilities & Level-Up Upgrades Modal */}
+      {showAbilitiesModal && (
+        <AbilitiesModal
+          progress={playerProgress}
+          onUpgrade={handleUpgradeAbility}
+          onClose={() => setShowAbilitiesModal(false)}
+        />
+      )}
+
       {/* Map & Unlock Zones Modal (Level 0 -> 5 -> 10 -> 15 -> 20 Dhaka Circular Expansion) */}
       {showZonesModal && (
         <MapUnlockModal
@@ -528,13 +665,26 @@ export default function App() {
       )}
 
       {/* Course Complete Modal */}
-      {phase === 'gameover' && runSummary && (
+      {phase === 'gameover' && runSummary && !showAbilitiesModal && (
         <CompleteModal
           summary={runSummary}
           onReplay={handleRestart}
           onNextCourse={(nextId) => launchCourse(nextId)}
           onReturnTitle={() => {
             setRunSummary(null);
+            setPhase('title');
+          }}
+        />
+      )}
+
+      {/* Spider-Man Defeated (0 HP) Game Over Modal */}
+      {phase === 'gameover' && defeatSummary && !showAbilitiesModal && (
+        <GameOverModal
+          summary={defeatSummary}
+          onRestart={handleRestart}
+          onOpenAbilities={handleOpenAbilities}
+          onMainMenu={() => {
+            setDefeatSummary(null);
             setPhase('title');
           }}
         />
