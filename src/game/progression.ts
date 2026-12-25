@@ -1,11 +1,18 @@
 import { DEFAULT_SKIN_ID, getSkinById, isValidSkinId } from './skins';
-import type { AbilityKey, AbilityLevels, PlayerProgress, SkinId, UnlockMilestone } from './types';
+import { isValidBossId } from './bossRoster';
+import type { AbilityKey, AbilityLevels, BossId, PlayerProgress, SkinId, UnlockMilestone } from './types';
 
 export const PROGRESS_STORAGE_KEY = 'spiderverse_dhaka_progress_v3';
 const LEGACY_PROGRESS_STORAGE_KEY = 'spiderverse_dhaka_progress_v2';
 
-export const MAX_ABILITY_LEVEL = 5;
-export const ABILITY_UPGRADE_COSTS = [0, 200, 450, 800, 1250] as const;
+export const MAX_ABILITY_LEVEL = 20;
+export const ABILITY_UPGRADE_COSTS = [
+  0,
+  120, 160, 210, 270, 340,
+  420, 510, 610, 720, 840,
+  970, 1110, 1260, 1420, 1590,
+  1770, 1960, 2160, 2400,
+] as const;
 
 export interface AbilityDefinition {
   key: AbilityKey;
@@ -95,32 +102,38 @@ export function sanitizeAbilities(raw?: Partial<AbilityLevels>): AbilityLevels {
 }
 
 export function getAbilityStats(abilities: AbilityLevels): ComputedAbilityStats {
-  const hpTable = [100, 130, 160, 200, 250];
-  const regenTable = [2.4, 3.8, 5.2, 7.0, 9.5];
-  const dmgTable = [22, 31, 42, 56, 74];
-  const staggerTable = [1.0, 1.15, 1.3, 1.48, 1.68];
-  const stunTable = [2.6, 3.0, 3.4, 3.9, 4.5];
-  const cdTable = [3.0, 2.5, 2.1, 1.7, 1.3];
-  const speedTable = [1.0, 1.08, 1.16, 1.24, 1.32];
-  const brakeTable = [1.0, 1.12, 1.24, 1.38, 1.54];
-  const pushTable = [7.5, 9.5, 11.8, 14.2, 17.0];
+  const hLv = clampAbilityLevel(abilities.maxHealth);
+  const mLv = clampAbilityLevel(abilities.meleePower);
+  const wLv = clampAbilityLevel(abilities.webMastery);
+  const sLv = clampAbilityLevel(abilities.strengthAgility);
 
-  const hi = clampAbilityLevel(abilities.maxHealth) - 1;
-  const mi = clampAbilityLevel(abilities.meleePower) - 1;
-  const wi = clampAbilityLevel(abilities.webMastery) - 1;
-  const si = clampAbilityLevel(abilities.strengthAgility) - 1;
+  const th = (hLv - 1) / (MAX_ABILITY_LEVEL - 1);
+  const tm = (mLv - 1) / (MAX_ABILITY_LEVEL - 1);
+  const tw = (wLv - 1) / (MAX_ABILITY_LEVEL - 1);
+  const ts = (sLv - 1) / (MAX_ABILITY_LEVEL - 1);
+
+  const maxHp = Math.round(100 + th * 250);
+  const hpRegenPerSec = Number((1.5 + th * 8.5).toFixed(1));
+  const meleeDamage = Math.round(14 + tm * 60);
+  const meleeStaggerMult = Number((1.05 + tm * 0.63).toFixed(2));
+  const meleeStaggerSec = Number((0.78 * meleeStaggerMult).toFixed(2));
+  const webStunSec = Number((1.5 + tw * 3.0).toFixed(1));
+  const webCooldownSec = Number((4.2 - tw * 2.9).toFixed(1));
+  const swingSpeedMult = Number((1.02 + ts * 0.30).toFixed(3));
+  const brakePowerMult = Number((1.02 + ts * 0.54).toFixed(2));
+  const pushSpeedMs = Number((8.0 + ts * 9.0).toFixed(1));
 
   return {
-    maxHp: hpTable[hi],
-    hpRegenPerSec: regenTable[hi],
-    meleeDamage: dmgTable[mi],
-    meleeStaggerMult: staggerTable[mi],
-    meleeStaggerSec: Number((0.85 * staggerTable[mi]).toFixed(2)),
-    webStunSec: stunTable[wi],
-    webCooldownSec: cdTable[wi],
-    swingSpeedMult: speedTable[si],
-    brakePowerMult: brakeTable[si],
-    pushSpeedMs: pushTable[si],
+    maxHp,
+    hpRegenPerSec,
+    meleeDamage,
+    meleeStaggerMult,
+    meleeStaggerSec,
+    webStunSec,
+    webCooldownSec,
+    swingSpeedMult,
+    brakePowerMult,
+    pushSpeedMs,
   };
 }
 
@@ -166,6 +179,7 @@ export function upgradeAbility(
       equippedSkinId: progress.equippedSkinId,
       abilities: { ...progress.abilities, [key]: cur + 1 },
       spentSkillPoints: progress.spentSkillPoints + 1,
+      defeatedBossIds: progress.defeatedBossIds,
     });
     return { progress: nextProgress, upgraded: true, usedSkillPoint: true };
   }
@@ -177,6 +191,7 @@ export function upgradeAbility(
       equippedSkinId: progress.equippedSkinId,
       abilities: { ...progress.abilities, [key]: cur + 1 },
       spentSkillPoints: progress.spentSkillPoints,
+      defeatedBossIds: progress.defeatedBossIds,
     });
     return { progress: nextProgress, upgraded: true, usedSkillPoint: false };
   }
@@ -188,6 +203,7 @@ export function upgradeAbility(
       equippedSkinId: progress.equippedSkinId,
       abilities: { ...progress.abilities, [key]: cur + 1 },
       spentSkillPoints: progress.spentSkillPoints + 1,
+      defeatedBossIds: progress.defeatedBossIds,
     });
     return { progress: nextProgress, upgraded: true, usedSkillPoint: true };
   }
@@ -323,6 +339,7 @@ export function createProgressFromXp(
     equippedSkinId?: SkinId;
     abilities?: Partial<AbilityLevels>;
     spentSkillPoints?: number;
+    defeatedBossIds?: BossId[];
   },
 ): PlayerProgress {
   const level = computeLevelFromXp(xp);
@@ -337,6 +354,12 @@ export function createProgressFromXp(
     extras?.equippedSkinId && ownedSet.has(extras.equippedSkinId)
       ? extras.equippedSkinId
       : DEFAULT_SKIN_ID;
+  const defeatedSet = new Set<BossId>();
+  if (Array.isArray(extras?.defeatedBossIds)) {
+    for (const id of extras.defeatedBossIds) {
+      if (isValidBossId(id)) defeatedSet.add(id);
+    }
+  }
 
   return {
     level,
@@ -347,6 +370,7 @@ export function createProgressFromXp(
     equippedSkinId,
     abilities: sanitizeAbilities(extras?.abilities),
     spentSkillPoints: Math.max(0, Math.floor(extras?.spentSkillPoints ?? 0)),
+    defeatedBossIds: Array.from(defeatedSet),
   };
 }
 
@@ -361,6 +385,19 @@ export function addXpAndCoins(
     equippedSkinId: progress.equippedSkinId,
     abilities: progress.abilities,
     spentSkillPoints: progress.spentSkillPoints,
+    defeatedBossIds: progress.defeatedBossIds,
+  });
+}
+
+export function markBossDefeated(progress: PlayerProgress, bossId: BossId): PlayerProgress {
+  if (progress.defeatedBossIds.includes(bossId)) return progress;
+  return createProgressFromXp(progress.xp, {
+    coins: progress.coins,
+    ownedSkins: progress.ownedSkins,
+    equippedSkinId: progress.equippedSkinId,
+    abilities: progress.abilities,
+    spentSkillPoints: progress.spentSkillPoints,
+    defeatedBossIds: [...progress.defeatedBossIds, bossId],
   });
 }
 
@@ -387,6 +424,7 @@ export function purchaseSkin(
     equippedSkinId: skinId,
     abilities: progress.abilities,
     spentSkillPoints: progress.spentSkillPoints,
+    defeatedBossIds: progress.defeatedBossIds,
   });
   return { progress: nextProgress, purchased: true };
 }
@@ -419,12 +457,16 @@ export function loadPlayerProgress(): PlayerProgress {
       typeof parsed.spentSkillPoints === 'number' && Number.isFinite(parsed.spentSkillPoints)
         ? Math.max(0, Math.floor(parsed.spentSkillPoints))
         : 0;
+    const defeatedBossIds = Array.isArray(parsed.defeatedBossIds)
+      ? parsed.defeatedBossIds.filter((b): b is BossId => isValidBossId(b))
+      : [];
     return createProgressFromXp(xp, {
       coins,
       ownedSkins,
       equippedSkinId,
       abilities,
       spentSkillPoints,
+      defeatedBossIds,
     });
   } catch {
     return createProgressFromXp(0);

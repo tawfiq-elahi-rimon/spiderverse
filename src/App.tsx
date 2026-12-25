@@ -9,6 +9,7 @@ import { MobileTouchControls } from './components/MobileTouchControls';
 import { PauseModal } from './components/PauseModal';
 import { SuitShopModal } from './components/SuitShopModal';
 import { TitleOverlay } from './components/TitleOverlay';
+import { VillainThreatBoardModal } from './components/VillainThreatBoardModal';
 import {
   BUILTIN_COURSES,
   DHAKA_CENTER,
@@ -26,6 +27,7 @@ import {
 import { SwingverseEngine } from './game/SwingverseEngine';
 import type {
   AbilityKey,
+  BossId,
   CourseId,
   DefeatSummary,
   GamePhase,
@@ -97,6 +99,11 @@ function createInitialHud(): HudSnapshot {
     xpGainText: null,
     coinGainText: null,
     bossActive: false,
+    bossId: null,
+    bossTier: 0,
+    bossThreatClass: null,
+    bossGrounded: false,
+    bossAccentColor: '#10b981',
     bossWave: 0,
     bossTitle: '',
     bossHp: 0,
@@ -106,6 +113,7 @@ function createInitialHud(): HudSnapshot {
     witchesTotal: 0,
     bossMarkers: [],
     bossIndicators: [],
+    defeatedBossIds: prog.defeatedBossIds,
     webBlastCooldownNorm: 0,
     combatComboCount: 0,
   };
@@ -133,6 +141,7 @@ export default function App() {
   const [showFullMap, setShowFullMap] = useState(false);
   const [showSuitShop, setShowSuitShop] = useState(false);
   const [showAbilitiesModal, setShowAbilitiesModal] = useState(false);
+  const [showThreatBoard, setShowThreatBoard] = useState(false);
   const [showTitleSettings, setShowTitleSettings] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -140,7 +149,12 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const p = engine.getProgress();
-    setPlayerProgress({ ...p, abilities: { ...p.abilities }, ownedSkins: [...p.ownedSkins] });
+    setPlayerProgress({
+      ...p,
+      abilities: { ...p.abilities },
+      ownedSkins: [...p.ownedSkins],
+      defeatedBossIds: [...p.defeatedBossIds],
+    });
     setOwnedSkins([...p.ownedSkins]);
   }, []);
 
@@ -262,9 +276,48 @@ export default function App() {
     setShowZonesModal(false);
     setShowSuitShop(false);
     setShowFullMap(false);
+    setShowThreatBoard(false);
     setShowTitleSettings(false);
     setShowAbilitiesModal(true);
   }, [phase, syncProgressFromEngine]);
+
+  const handleOpenThreatBoard = useCallback(() => {
+    syncProgressFromEngine();
+    if (phase === 'playing') {
+      engineRef.current?.exitPointerLock();
+      setPhase('paused');
+    }
+    setShowZonesModal(false);
+    setShowSuitShop(false);
+    setShowFullMap(false);
+    setShowAbilitiesModal(false);
+    setShowTitleSettings(false);
+    setShowThreatBoard(true);
+  }, [phase, syncProgressFromEngine]);
+
+  const handleChallengeBoss = useCallback(
+    (bossId: BossId) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.audio.unlock();
+      setRunSummary(null);
+      setDefeatSummary(null);
+      setShowThreatBoard(false);
+      setShowZonesModal(false);
+      setShowSuitShop(false);
+      setShowAbilitiesModal(false);
+      setShowTitleSettings(false);
+      if (phase === 'title' || courseId !== 'freeroam') {
+        setCourseId('freeroam');
+        engine.setCourse('freeroam');
+      }
+      engine.triggerBossEncounter(1, bossId);
+      setPhase('playing');
+      engine.requestPointerLock();
+      triggerStartupControlsBanner();
+    },
+    [courseId, phase, triggerStartupControlsBanner],
+  );
 
   const handleUpgradeAbility = useCallback((key: AbilityKey, preferSkillPoint: boolean) => {
     const engine = engineRef.current;
@@ -274,6 +327,7 @@ export default function App() {
       ...res.progress,
       abilities: { ...res.progress.abilities },
       ownedSkins: [...res.progress.ownedSkins],
+      defeatedBossIds: [...res.progress.defeatedBossIds],
     });
   }, []);
 
@@ -286,6 +340,7 @@ export default function App() {
       setShowZonesModal(false);
       setShowSuitShop(false);
       setShowAbilitiesModal(false);
+      setShowThreatBoard(false);
       setPhase('playing');
       engine.requestPointerLock();
     }
@@ -433,6 +488,11 @@ export default function App() {
           setShowFullMap(false);
           return;
         }
+        if (showThreatBoard) {
+          e.preventDefault();
+          setShowThreatBoard(false);
+          return;
+        }
         if (showAbilitiesModal) {
           e.preventDefault();
           setShowAbilitiesModal(false);
@@ -480,6 +540,7 @@ export default function App() {
   }, [
     phase,
     showFullMap,
+    showThreatBoard,
     showAbilitiesModal,
     showSuitShop,
     showZonesModal,
@@ -516,8 +577,8 @@ export default function App() {
       {/* Full-viewport Three.js Dhaka WebGL Canvas */}
       <div ref={mountRef} className="w-full h-full" />
 
-      {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop or Abilities Modal is open) */}
-      {phase === 'title' && !showSuitShop && !showAbilitiesModal && (
+      {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop, Abilities, or Threat Board is open) */}
+      {phase === 'title' && !showSuitShop && !showAbilitiesModal && !showThreatBoard && (
         <TitleOverlay
           selectedCourse={courseId}
           skyPresetId={skyPresetId}
@@ -526,6 +587,7 @@ export default function App() {
           playerXp={hud.playerXp}
           playerCoins={hud.playerCoins}
           availableSkillPoints={hud.availableSkillPoints}
+          defeatedBossCount={hud.defeatedBossIds.length}
           equippedSkinId={hud.equippedSkinId}
           unlockedRadiusKm={hud.unlockedRadiusM / 1000}
           muted={muted}
@@ -535,6 +597,7 @@ export default function App() {
           onSelectSky={handleSelectSky}
           onOpenSuitShop={() => setShowSuitShop(true)}
           onOpenAbilities={handleOpenAbilities}
+          onOpenThreatBoard={handleOpenThreatBoard}
           onOpenZones={() => setShowZonesModal(true)}
           onOpenSettings={() => setShowTitleSettings(true)}
           onToggleMute={handleToggleMute}
@@ -554,6 +617,7 @@ export default function App() {
             onPause={handlePause}
             onOpenZones={handleOpenZonesFromGameplay}
             onOpenAbilities={handleOpenAbilities}
+            onOpenThreatBoard={handleOpenThreatBoard}
             onTriggerBoss={handleTriggerBoss}
             onOpenFullMap={handleOpenFullMap}
             onRestart={handleRestart}
@@ -578,7 +642,8 @@ export default function App() {
         !showZonesModal &&
         !showFullMap &&
         !showSuitShop &&
-        !showAbilitiesModal && (
+        !showAbilitiesModal &&
+        !showThreatBoard && (
           <PauseModal
             mode={phase === 'title' ? 'settings' : 'pause'}
             courseId={courseId}
@@ -598,6 +663,7 @@ export default function App() {
             onRestart={handleRestart}
             onOpenSuitShop={() => setShowSuitShop(true)}
             onOpenAbilities={handleOpenAbilities}
+            onOpenThreatBoard={handleOpenThreatBoard}
             onTriggerBoss={handleTriggerBoss}
             onOpenZones={() => setShowZonesModal(true)}
             onOpenFullMap={handleOpenFullMap}
@@ -612,6 +678,7 @@ export default function App() {
               setShowFullMap(false);
               setShowSuitShop(false);
               setShowAbilitiesModal(false);
+              setShowThreatBoard(false);
               setShowTitleSettings(false);
               setPhase('title');
             }}
@@ -645,12 +712,22 @@ export default function App() {
         />
       )}
 
-      {/* Spider-Man Abilities & Level-Up Upgrades Modal */}
+      {/* Spider-Man Abilities & Level-Up Upgrades Modal (LV 1..20) */}
       {showAbilitiesModal && (
         <AbilitiesModal
           progress={playerProgress}
           onUpgrade={handleUpgradeAbility}
           onClose={() => setShowAbilitiesModal(false)}
+        />
+      )}
+
+      {/* 10-Tier Progressive Dhaka Villain Threat Board Modal */}
+      {showThreatBoard && (
+        <VillainThreatBoardModal
+          progress={playerProgress}
+          activeBossId={hud.bossId}
+          onChallengeBoss={handleChallengeBoss}
+          onClose={() => setShowThreatBoard(false)}
         />
       )}
 

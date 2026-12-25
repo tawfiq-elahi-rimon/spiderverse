@@ -15,6 +15,7 @@ interface PauseModalProps {
   onRestart: () => void;
   onOpenSuitShop: () => void;
   onOpenAbilities: () => void;
+  onOpenThreatBoard?: () => void;
   onTriggerBoss?: () => void;
   onOpenZones: () => void;
   onOpenFullMap?: () => void;
@@ -44,6 +45,7 @@ export function PauseModal({
   onRestart,
   onOpenSuitShop,
   onOpenAbilities,
+  onOpenThreatBoard,
   onTriggerBoss,
   onOpenZones,
   onOpenFullMap,
@@ -157,6 +159,17 @@ export function PauseModal({
               <MapIcon className="w-3.5 h-3.5 text-[#f59e0b]" />
               Zones
             </button>
+            {onOpenThreatBoard && (
+              <button
+                type="button"
+                onClick={onOpenThreatBoard}
+                data-testid="pause-threat-board-btn"
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-rose-950/90 hover:bg-rose-900 border border-rose-400/60 font-bold text-xs tracking-wider uppercase text-rose-200 cursor-pointer"
+              >
+                <Skull className="w-3.5 h-3.5 text-rose-400" />
+                Boss Board
+              </button>
+            )}
             {onTriggerBoss && !bossActive && courseId === 'freeroam' && (
               <button
                 type="button"
@@ -165,7 +178,7 @@ export function PauseModal({
                 className="flex items-center justify-center gap-1.5 py-2.5 rounded-[4px] bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-400/60 font-bold text-xs tracking-wider uppercase text-emerald-300 cursor-pointer"
               >
                 <Skull className="w-3.5 h-3.5" />
-                Summon Doom
+                Summon Boss
               </button>
             )}
             <button

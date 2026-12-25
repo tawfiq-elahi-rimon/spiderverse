@@ -12,6 +12,7 @@ interface TitleOverlayProps {
   playerXp: number;
   playerCoins: number;
   availableSkillPoints: number;
+  defeatedBossCount: number;
   equippedSkinId: SkinId;
   unlockedRadiusKm: number;
   muted: boolean;
@@ -21,6 +22,7 @@ interface TitleOverlayProps {
   onSelectSky: (id: SkyPresetId) => void;
   onOpenSuitShop: () => void;
   onOpenAbilities: () => void;
+  onOpenThreatBoard: () => void;
   onOpenZones: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
@@ -34,6 +36,7 @@ export function TitleOverlay({
   playerXp,
   playerCoins,
   availableSkillPoints,
+  defeatedBossCount,
   equippedSkinId,
   unlockedRadiusKm,
   muted,
@@ -43,6 +46,7 @@ export function TitleOverlay({
   onSelectSky,
   onOpenSuitShop,
   onOpenAbilities,
+  onOpenThreatBoard,
   onOpenZones,
   onOpenSettings,
   onToggleMute,
@@ -259,11 +263,11 @@ export function TitleOverlay({
               type="button"
               onClick={onOpenAbilities}
               data-testid="open-abilities-button"
-              className="group flex items-center justify-between py-3 border-t border-white/15 text-left transition-colors cursor-pointer"
+              className="group flex items-center justify-between py-2.5 border-t border-white/15 text-left transition-colors cursor-pointer"
             >
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold tracking-wide text-emerald-300 group-hover:text-white transition-colors">
-                  <span>Abilities &amp; Upgrades</span>
+                  <span>Abilities &amp; Upgrades (LV 1–20)</span>
                   {availableSkillPoints > 0 && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200">
                       <Sparkles className="w-2.5 h-2.5" />
@@ -276,6 +280,26 @@ export function TitleOverlay({
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-emerald-400 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenThreatBoard}
+              data-testid="open-threat-board-button"
+              className="group flex items-center justify-between py-2.5 border-t border-white/15 text-left transition-colors cursor-pointer"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold tracking-wide text-rose-400 group-hover:text-white transition-colors">
+                  <span>Villain Threat Board</span>
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/45 text-[10px] font-mono font-bold text-rose-200">
+                    {defeatedBossCount}/10
+                  </span>
+                </div>
+                <div className="text-[11px] text-white/55 mt-0.5">
+                  10 Progressive Bosses · Mysterio → God Emperor Doom
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-rose-400 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
             </button>
 
             <button

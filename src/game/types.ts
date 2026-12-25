@@ -73,11 +73,34 @@ export interface UnlockMilestone {
 export type AbilityKey = 'maxHealth' | 'meleePower' | 'webMastery' | 'strengthAgility';
 
 export interface AbilityLevels {
-  maxHealth: number; // 1..5
-  meleePower: number; // 1..5
-  webMastery: number; // 1..5
-  strengthAgility: number; // 1..5
+  maxHealth: number; // 1..20
+  meleePower: number; // 1..20
+  webMastery: number; // 1..20
+  strengthAgility: number; // 1..20
 }
+
+export type BossId =
+  | 'mysterio'
+  | 'green-goblin'
+  | 'red-skull'
+  | 'ultron'
+  | 'hela'
+  | 'world-breaker-hulk'
+  | 'thanos'
+  | 'scarlet-witch'
+  | 'dr-doom'
+  | 'god-emperor-doom';
+
+export type BossLocomotion = 'ground' | 'hybrid' | 'air';
+
+export type BossThreatClass =
+  | 'Super Human'
+  | 'City / Country'
+  | 'Global'
+  | 'Planetary'
+  | 'Cosmic / Universal'
+  | 'Multiverse'
+  | 'Reality / Divine';
 
 export interface PlayerProgress {
   level: number;
@@ -88,6 +111,7 @@ export interface PlayerProgress {
   equippedSkinId: SkinId;
   abilities: AbilityLevels;
   spentSkillPoints: number;
+  defeatedBossIds: BossId[];
 }
 
 export interface BuildingBox {
@@ -169,7 +193,9 @@ export interface LiveTrainMapPoint {
 
 export interface BossMapPoint {
   id: string;
-  kind: 'doom' | 'witch';
+  kind: 'doom' | 'witch' | 'decoy';
+  bossId?: BossId;
+  tier?: number;
   label: string;
   lat: number;
   lng: number;
@@ -180,7 +206,9 @@ export interface BossMapPoint {
 
 export interface BossScreenIndicator {
   id: string;
-  kind: 'doom' | 'witch';
+  kind: 'doom' | 'witch' | 'decoy';
+  bossId?: BossId;
+  tier?: number;
   name: string;
   color: string;
   hp: number;
@@ -363,8 +391,13 @@ export interface HudSnapshot {
   availableSkillPoints: number;
   xpGainText: string | null;
   coinGainText: string | null;
-  /** Boss & Latverian Witches live HUD state */
+  /** Boss & Villain encounter live HUD state */
   bossActive: boolean;
+  bossId: BossId | null;
+  bossTier: number;
+  bossThreatClass: BossThreatClass | null;
+  bossGrounded: boolean;
+  bossAccentColor: string;
   bossWave: number;
   bossTitle: string;
   bossHp: number;
@@ -374,6 +407,7 @@ export interface HudSnapshot {
   witchesTotal: number;
   bossMarkers: BossMapPoint[];
   bossIndicators: BossScreenIndicator[];
+  defeatedBossIds: BossId[];
   webBlastCooldownNorm: number; // 0 = ready, 1 = just fired
   combatComboCount: number;
 }

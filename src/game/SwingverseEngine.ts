@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SwingAudio } from './audio';
+import {
+  getBossById,
+  getRecommendedBossForLevel,
+  isValidBossId,
+} from './bossRoster';
 import { buildCheckpointBeacons, buildCityScene, type CityVisuals } from './cityBuilder';
 import {
   CombatVisualSystem,
   createCombatSimState,
   firePlayerWebBlast,
   performPlayerMeleeAttack,
-  spawnBossWave,
+  spawnBossEncounter,
   stepCombatSimulation,
   type CombatSimState,
 } from './combatSystem';
@@ -39,6 +44,7 @@ import {
   getUnlockedRadiusM,
   getXpForNextLevel,
   loadPlayerProgress,
+  markBossDefeated,
   purchaseSkin as applyPurchaseSkin,
   savePlayerProgress,
   upgradeAbility as applyUpgradeAbility,
@@ -48,6 +54,7 @@ import { createContactShadowTexture, createPaintedSkyTexture } from './textures'
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
 import type {
   AbilityKey,
+  BossId,
   BossMapPoint,
   BossScreenIndicator,
   BuildingBox,
@@ -469,15 +476,31 @@ export class SwingverseEngine {
     return { progress: this.playerProgress, upgraded: res.upgraded };
   }
 
-  public triggerBossEncounter(waveOverride?: number): void {
-    const nextWave = waveOverride ?? Math.max(1, this.combat.wave + (this.combat.active ? 0 : 1));
-    spawnBossWave(this.combat, nextWave, this.player.pos, this.player.yaw);
+  public triggerBossEncounter(waveOverride?: number, bossIdOverride?: BossId): void {
+    const targetBoss = bossIdOverride
+      ? getBossById(bossIdOverride)
+      : getRecommendedBossForLevel(this.playerProgress.level);
+    const nextWave =
+      waveOverride ??
+      (this.combat.active && this.combat.activeBossId === targetBoss.id
+        ? Math.max(1, this.combat.wave)
+        : 1);
+    const effectiveLevel = Math.max(this.playerProgress.level, targetBoss.unlockLevel, 1);
+    spawnBossEncounter(
+      this.combat,
+      targetBoss.id,
+      effectiveLevel,
+      nextWave,
+      this.player.pos,
+      this.player.yaw,
+      this.buildings,
+    );
     this.combatVisuals.sync(this.combat, this.simTime, 0.016);
     this.audio.playBossSpawn();
     this.actionBanner =
-      nextWave === 1
-        ? 'DR. DOOM HAS ARRIVED OVER DHAKA!'
-        : `WAVE ${nextWave}: DR. DOOM & 3 LATVERIAN WITCHES!`;
+      targetBoss.summonsWitchesOnWave2 && nextWave >= 2
+        ? `TIER ${targetBoss.tier} · ${targetBoss.name.toUpperCase()} & 3 LATVERIAN WITCHES!`
+        : `TIER ${targetBoss.tier} THREAT: ${targetBoss.name.toUpperCase()} IN DHAKA!`;
     this.actionBannerTimer = 3.2;
     this.emitHud(true);
   }
@@ -549,13 +572,16 @@ export class SwingverseEngine {
       this.audio.unlock();
       this.clearInputs();
       if (prevPhase === 'title') {
-        const spawnParam =
-          typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
+        const params =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const spawnParam = params?.get('spawn') ?? null;
+        const bossParam = params?.get('boss') ?? null;
         if (
           spawnParam === 'station' ||
           spawnParam === 'train' ||
           spawnParam === 'boss' ||
-          spawnParam === 'boss2'
+          spawnParam === 'boss2' ||
+          isValidBossId(bossParam)
         ) {
           this.restartRun();
           return;
@@ -584,8 +610,19 @@ export class SwingverseEngine {
   }
 
   private resolveInitialSpawn(): { pos: { x: number; y: number; z: number }; yaw: number; pitch: number } {
-    const spawnParam =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const spawnParam = params?.get('spawn') ?? null;
+    const bossParam = params?.get('boss') ?? null;
+    if (isValidBossId(bossParam)) {
+      // Spawn grounded cleanly on the open Begum Rokeya Sarani carriageway clear of trees
+      const stZ = 195;
+      return {
+        pos: { x: getCorridorCenterX(stZ) + 6.8, y: 0.0, z: stZ },
+        yaw: Math.PI - 0.34,
+        pitch: 0.04,
+      };
+    }
     if (spawnParam === 'station') {
       // Positioned cleanly south of Shewrapara open station looking straight into the concourse & arched canopy
       const stZ = 78;
@@ -624,7 +661,7 @@ export class SwingverseEngine {
       this.unlockedRadiusM,
       abilityStats.maxHp,
     );
-    this.combat = createCombatSimState(16);
+    this.combat = createCombatSimState(18);
     this.activeCheckpointIndex = 0;
     this.raceElapsedSec = 0;
     this.raceStarted = false;
@@ -640,12 +677,16 @@ export class SwingverseEngine {
     this.actionBannerTimer = 2.2;
     this.rebuildCourseBeacons();
 
-    const spawnParam =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('spawn') : null;
-    if (spawnParam === 'boss') {
-      this.triggerBossEncounter(1);
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const spawnParam = params?.get('spawn') ?? null;
+    const bossParam = params?.get('boss') ?? null;
+    if (isValidBossId(bossParam)) {
+      this.triggerBossEncounter(1, bossParam);
+    } else if (spawnParam === 'boss') {
+      this.triggerBossEncounter(1, 'dr-doom');
     } else if (spawnParam === 'boss2') {
-      this.triggerBossEncounter(2);
+      this.triggerBossEncounter(2, 'dr-doom');
     } else {
       this.combatVisuals.sync(this.combat, this.simTime, 0.016);
     }
@@ -1313,10 +1354,10 @@ export class SwingverseEngine {
     const gps = worldToLatLng(this.player.pos.x, this.player.pos.z);
     const bests = loadBestTimes();
 
-    // Project active Dr. Doom & Latverian Witches to minimap GPS & screen-space overhead indicators
+    // Project active Boss, Witches & Decoys to minimap GPS & screen-space overhead indicators
     const bossMarkers: BossMapPoint[] = [];
     const bossIndicators: BossScreenIndicator[] = [];
-    let doomEntity = null;
+    let mainBossEntity = null;
     let witchesAlive = 0;
     let witchesTotal = 0;
 
@@ -1325,8 +1366,8 @@ export class SwingverseEngine {
       if (v.kind === 'witch') {
         witchesTotal++;
         if (v.alive) witchesAlive++;
-      } else if (v.kind === 'doom') {
-        doomEntity = v;
+      } else if (v.kind === 'doom' && !v.isDecoy) {
+        mainBossEntity = v;
       }
       if (!v.alive) continue;
 
@@ -1334,6 +1375,8 @@ export class SwingverseEngine {
       bossMarkers.push({
         id: v.id,
         kind: v.kind,
+        bossId: v.bossId,
+        tier: v.tier,
         label: v.name,
         lat: vGps.lat,
         lng: vGps.lng,
@@ -1342,7 +1385,7 @@ export class SwingverseEngine {
         webbed: v.webbedTimer > 0,
       });
 
-      this._v3.set(v.pos.x, v.pos.y + (v.kind === 'doom' ? 4.35 : 3.9), v.pos.z).project(this.camera);
+      this._v3.set(v.pos.x, v.pos.y + 3.95 * v.scale, v.pos.z).project(this.camera);
       const inFront = this._v3.z >= -1 && this._v3.z <= 1;
       const sx = inFront
         ? Math.max(4, Math.min(96, (this._v3.x * 0.5 + 0.5) * 100))
@@ -1363,6 +1406,8 @@ export class SwingverseEngine {
       bossIndicators.push({
         id: v.id,
         kind: v.kind,
+        bossId: v.bossId,
+        tier: v.tier,
         name: v.name,
         color: v.color,
         hp: Math.ceil(v.hp),
@@ -1375,12 +1420,15 @@ export class SwingverseEngine {
       });
     }
 
-    const totalBossHp = this.combat.villains.reduce((s, v) => s + (v.alive ? v.hp : 0), 0);
-    const totalBossMaxHp = this.combat.villains.reduce((s, v) => s + v.maxHp, 0);
-    const bossTitle =
-      this.combat.wave <= 1
-        ? 'DR. DOOM — SOVEREIGN OF LATVERIA'
-        : `WAVE ${this.combat.wave} · DR. DOOM & LATVERIAN WITCHES`;
+    const activeBossDef = this.combat.activeBossId ? getBossById(this.combat.activeBossId) : null;
+    const totalBossHp = this.combat.villains.reduce(
+      (s, v) => s + (v.alive && !v.isDecoy ? v.hp : 0),
+      0,
+    );
+    const totalBossMaxHp = this.combat.villains.reduce((s, v) => s + (!v.isDecoy ? v.maxHp : 0), 0);
+    const bossTitle = activeBossDef
+      ? `${activeBossDef.name.toUpperCase()} — ${activeBossDef.title.toUpperCase()}`
+      : 'SUPERVILLAIN ENCOUNTER';
 
     this.callbacks.onHudUpdate({
       speedKmh,
@@ -1439,15 +1487,23 @@ export class SwingverseEngine {
       xpGainText: this.xpGainTimer > 0 ? this.xpGainText : null,
       coinGainText: this.coinGainTimer > 0 ? this.coinGainText : null,
       bossActive: this.combat.active,
+      bossId: this.combat.activeBossId,
+      bossTier: this.combat.activeBossTier,
+      bossThreatClass: activeBossDef ? activeBossDef.threatClass : null,
+      bossGrounded: Boolean(mainBossEntity?.isGrounded),
+      bossAccentColor: this.combat.activeBossAccent,
       bossWave: this.combat.wave,
       bossTitle,
-      bossHp: Math.ceil(doomEntity && doomEntity.alive ? doomEntity.hp : totalBossHp),
-      bossMaxHp: doomEntity && doomEntity.alive ? doomEntity.maxHp : Math.max(1, totalBossMaxHp),
-      bossWebbedSec: doomEntity && doomEntity.alive ? Number(doomEntity.webbedTimer.toFixed(1)) : 0,
+      bossHp: Math.ceil(mainBossEntity && mainBossEntity.alive ? mainBossEntity.hp : totalBossHp),
+      bossMaxHp:
+        mainBossEntity && mainBossEntity.alive ? mainBossEntity.maxHp : Math.max(1, totalBossMaxHp),
+      bossWebbedSec:
+        mainBossEntity && mainBossEntity.alive ? Number(mainBossEntity.webbedTimer.toFixed(1)) : 0,
       witchesAlive,
       witchesTotal,
       bossMarkers,
       bossIndicators,
+      defeatedBossIds: this.playerProgress.defeatedBossIds,
       webBlastCooldownNorm:
         this.combat.webBlastMaxCooldown > 0
           ? Math.min(1, this.combat.webBlastCooldown / this.combat.webBlastMaxCooldown)
@@ -1687,7 +1743,7 @@ export class SwingverseEngine {
           }
         }
 
-        // Step Dr. Doom & 3 Latverian Witches Boss Encounter Simulation
+        // Step 10-Tier Progressive Dhaka Supervillain Boss Encounter Simulation
         const combatEvents = stepCombatSimulation(
           this.combat,
           this.player,
@@ -1695,6 +1751,8 @@ export class SwingverseEngine {
           this.simTime,
           abilityStats,
           this.course.id === 'freeroam',
+          this.buildings,
+          this.playerProgress.level,
         );
         if (combatEvents.waveSpawned !== null) {
           this.audio.playBossSpawn();
@@ -1708,7 +1766,7 @@ export class SwingverseEngine {
         }
         if (combatEvents.playerDamageTaken > 0) {
           this.damageFlash = 1.0;
-          this.lastDamageCause = combatEvents.playerDamageCause ?? "Dr. Doom's Arcane Magic";
+          this.lastDamageCause = combatEvents.playerDamageCause ?? 'Supervillain Attack';
           this.audio.playPlayerDamage();
           this.player.cameraTrauma = Math.min(1, this.player.cameraTrauma + 0.42);
           if (combatEvents.playerKnockbackVel) {
@@ -1719,10 +1777,20 @@ export class SwingverseEngine {
           }
         }
         if (combatEvents.waveCleared !== null) {
+          if (combatEvents.bossDefeatedId) {
+            this.playerProgress = markBossDefeated(
+              this.playerProgress,
+              combatEvents.bossDefeatedId,
+            );
+            savePlayerProgress(this.playerProgress);
+          }
+          const bossLabel = combatEvents.bossDefeatedId
+            ? getBossById(combatEvents.bossDefeatedId).name.toUpperCase()
+            : `WAVE ${combatEvents.waveCleared}`;
           this.awardRewards(
             combatEvents.xpRewarded,
             combatEvents.coinsRewarded,
-            `WAVE ${combatEvents.waveCleared} CLEARED`,
+            `${bossLabel} DEFEATED`,
           );
           this.audio.playCourseComplete();
         }

@@ -29,6 +29,7 @@ interface GameHudProps {
   onPause: () => void;
   onOpenZones: () => void;
   onOpenAbilities: () => void;
+  onOpenThreatBoard: () => void;
   onTriggerBoss: () => void;
   onOpenFullMap: () => void;
   onRestart: () => void;
@@ -49,6 +50,7 @@ export function GameHud({
   onPause,
   onOpenZones,
   onOpenAbilities,
+  onOpenThreatBoard,
   onTriggerBoss,
   onOpenFullMap,
   onRestart,
@@ -266,16 +268,27 @@ export function GameHud({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenThreatBoard}
+              data-testid="hud-threat-board-btn"
+              title="Open 10-Tier Villain Threat Board"
+              className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-rose-950/92 border border-rose-400/55 hover:bg-rose-900 text-rose-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
+            >
+              <Skull className="w-3.5 h-3.5 text-rose-400" />
+              <span>Bosses</span>
+            </button>
+
             {isFreeRoam && !hud.bossActive && (
               <button
                 type="button"
                 onClick={onTriggerBoss}
                 data-testid="hud-summon-boss-btn"
-                title="Summon Dr. Doom Boss Encounter Now"
+                title="Summon Recommended Boss Encounter Now"
                 className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-emerald-950/92 border border-emerald-400/60 hover:bg-emerald-900 text-emerald-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
               >
                 <Skull className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Summon Doom</span>
+                <span>Summon</span>
               </button>
             )}
 
@@ -380,17 +393,34 @@ export function GameHud({
 
       {/* Floating Top-Center Boss Health Bar + Dynamic Boundary/Action Banners */}
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-none max-w-[90vw]">
-        {/* Dr. Doom & Latverian Witches Boss Health Bar */}
+        {/* Dynamic 10-Tier Boss Health Bar with Tier & Ground/Air Stance Badges */}
         {hud.bossActive && (
           <div
             data-testid="boss-health-bar"
-            className="w-[310px] sm:w-[490px] bg-[#07100c]/94 border border-emerald-500/55 rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.7)]"
+            className="w-[320px] sm:w-[530px] bg-[#070b14]/94 border rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.72)]"
+            style={{ borderColor: `${hud.bossAccentColor}99` }}
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.14em] uppercase">
-              <span className="flex items-center gap-1.5 text-emerald-300 truncate">
-                <Skull className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                {hud.bossTitle || `DR. DOOM · WAVE ${hud.bossWave}`}
-              </span>
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.12em] uppercase">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  data-testid="boss-tier-badge"
+                  className="px-1.5 py-0.5 rounded text-[9px] font-black text-[#090d16] shrink-0"
+                  style={{ backgroundColor: hud.bossAccentColor }}
+                >
+                  T{hud.bossTier || 1}
+                </span>
+                <span
+                  data-testid="boss-stance-badge"
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 border ${
+                    hud.bossGrounded
+                      ? 'bg-amber-500/20 border-amber-400/55 text-amber-200'
+                      : 'bg-sky-500/20 border-sky-400/55 text-sky-200'
+                  }`}
+                >
+                  {hud.bossGrounded ? 'GROUND' : 'AIRBORNE'}
+                </span>
+                <span className="truncate text-white">{hud.bossTitle}</span>
+              </div>
               <div className="flex items-center gap-2 shrink-0">
                 {hud.bossWebbedSec > 0 && (
                   <span className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/60 text-sky-200 text-[9px]">
@@ -407,10 +437,13 @@ export function GameHud({
                 </span>
               </div>
             </div>
-            <div className="w-full h-2.5 mt-1.5 rounded-full bg-black/70 border border-emerald-500/30 overflow-hidden">
+            <div className="w-full h-2.5 mt-1.5 rounded-full bg-black/70 border border-white/15 overflow-hidden">
               <div
-                style={{ width: `${bossHpPct}%` }}
-                className="h-full bg-gradient-to-r from-emerald-500 via-green-400 to-lime-300 transition-all duration-100"
+                style={{
+                  width: `${bossHpPct}%`,
+                  backgroundColor: hud.bossAccentColor,
+                }}
+                className="h-full transition-all duration-100"
               />
             </div>
           </div>

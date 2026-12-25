@@ -7,8 +7,13 @@ export interface VillainRig {
   bodyGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
   capePivot: THREE.Group;
   magicFlame: THREE.Group;
+  magicFlameRight?: THREE.Group;
+  gliderGroup?: THREE.Group;
+  haloGroup?: THREE.Group;
   webCocoon: THREE.Group;
   hitMaterials: THREE.MeshStandardMaterial[];
   baseEmissives: THREE.Color[];
@@ -104,7 +109,7 @@ function createChainmailTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createWebCocoon(radius: number, height: number, yCenter: number): {
+export function createWebCocoon(radius: number, height: number, yCenter: number): {
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
@@ -152,7 +157,7 @@ function createWebCocoon(radius: number, height: number, yCenter: number): {
   return { group, geometries, materials };
 }
 
-function createArcanePalmFlame(colorHex = 0x22ff66): {
+export function createArcanePalmFlame(colorHex = 0x22ff66): {
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
@@ -161,9 +166,13 @@ function createArcanePalmFlame(colorHex = 0x22ff66): {
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
+  const baseColor = new THREE.Color(colorHex);
+  const coreColor = baseColor.clone().lerp(new THREE.Color(0xffffff), 0.52);
+  const haloColor = baseColor.clone().multiplyScalar(0.85);
+
   const coreGeo = new THREE.SphereGeometry(0.22, 12, 10);
   const coreMat = new THREE.MeshBasicMaterial({
-    color: 0x4ade80,
+    color: coreColor,
     transparent: true,
     opacity: 0.96,
   });
@@ -173,7 +182,7 @@ function createArcanePalmFlame(colorHex = 0x22ff66): {
 
   const flameGeo = new THREE.ConeGeometry(0.32, 0.92, 8);
   const flameMat = new THREE.MeshBasicMaterial({
-    color: colorHex,
+    color: baseColor,
     transparent: true,
     opacity: 0.86,
     depthWrite: false,
@@ -193,7 +202,7 @@ function createArcanePalmFlame(colorHex = 0x22ff66): {
 
   const haloGeo = new THREE.SphereGeometry(0.56, 12, 10);
   const haloMat = new THREE.MeshBasicMaterial({
-    color: 0x059669,
+    color: haloColor,
     transparent: true,
     opacity: 0.42,
     depthWrite: false,
@@ -314,29 +323,32 @@ export function createDrDoomRig(): VillainRig {
     }),
   );
 
-  // --- LEGS & ARMORED GREAVES (Y: 0 -> 1.65) ---
-  for (const side of [-1, 1]) {
-    const legX = side * 0.31;
-    // Upper dark trouser thigh
-    const thigh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.21, 0.17, 0.86, 10)), cloakInnerMat);
-    thigh.position.set(legX, 1.28, 0);
-    bodyGroup.add(thigh);
+  // --- ARTICULATED LEGS & ARMORED GREAVES (Y: 0 -> 1.65) ---
+  const buildDoomLeg = (side: -1 | 1): THREE.Group => {
+    const legPivot = new THREE.Group();
+    legPivot.position.set(side * 0.31, 1.64, 0);
 
-    // Armored knee cop
+    const thigh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.21, 0.17, 0.84, 10)), cloakInnerMat);
+    thigh.position.set(0, -0.38, 0);
+    legPivot.add(thigh);
+
     const knee = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.24, 0.28)), darkSteelMat);
-    knee.position.set(legX, 0.92, 0.05);
-    bodyGroup.add(knee);
+    knee.position.set(0, -0.74, 0.05);
+    legPivot.add(knee);
 
-    // Armored steel shin greave
     const greave = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.15, 0.78, 10)), darkSteelMat);
-    greave.position.set(legX, 0.5, 0.02);
-    bodyGroup.add(greave);
+    greave.position.set(0, -1.14, 0.02);
+    legPivot.add(greave);
 
-    // Segmented heavy boot
     const boot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.26, 0.2, 0.46)), darkSteelMat);
-    boot.position.set(legX, 0.1, 0.1);
-    bodyGroup.add(boot);
-  }
+    boot.position.set(0, -1.54, 0.1);
+    legPivot.add(boot);
+
+    return legPivot;
+  };
+  const leftLeg = buildDoomLeg(-1);
+  const rightLeg = buildDoomLeg(1);
+  bodyGroup.add(leftLeg, rightLeg);
 
   // --- RIVETED ARMOR TORSO & EMERALD SURCOAT SKIRT (Y: 1.55 -> 2.95) ---
   const torso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.58, 0.44, 1.24, 12)), plateTunicMat);
@@ -540,6 +552,8 @@ export function createDrDoomRig(): VillainRig {
     bodyGroup,
     leftArm,
     rightArm,
+    leftLeg,
+    rightLeg,
     capePivot,
     magicFlame: palmFlame.group,
     webCocoon: cocoon.group,
@@ -720,11 +734,17 @@ export function createLatverianWitchRig(variant: WitchVariant): VillainRig {
 
   const baseEmissives = hitMaterials.map((m) => m.emissive.clone());
 
+  const leftLeg = new THREE.Group();
+  const rightLeg = new THREE.Group();
+  bodyGroup.add(leftLeg, rightLeg);
+
   return {
     root,
     bodyGroup,
     leftArm,
     rightArm,
+    leftLeg,
+    rightLeg,
     capePivot,
     magicFlame: palmFlame.group,
     webCocoon: cocoon.group,
