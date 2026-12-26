@@ -193,7 +193,7 @@ export interface LiveTrainMapPoint {
 
 export interface BossMapPoint {
   id: string;
-  kind: 'doom' | 'witch' | 'decoy';
+  kind: 'doom' | 'witch' | 'decoy' | 'drone' | 'undead' | 'doombot';
   bossId?: BossId;
   tier?: number;
   label: string;
@@ -206,7 +206,7 @@ export interface BossMapPoint {
 
 export interface BossScreenIndicator {
   id: string;
-  kind: 'doom' | 'witch' | 'decoy';
+  kind: 'doom' | 'witch' | 'decoy' | 'drone' | 'undead' | 'doombot';
   bossId?: BossId;
   tier?: number;
   name: string;
@@ -395,6 +395,7 @@ export interface HudSnapshot {
   bossActive: boolean;
   bossId: BossId | null;
   bossTier: number;
+  bossDifficulty: number;
   bossThreatClass: BossThreatClass | null;
   bossGrounded: boolean;
   bossAccentColor: string;
@@ -403,6 +404,13 @@ export interface HudSnapshot {
   bossHp: number;
   bossMaxHp: number;
   bossWebbedSec: number;
+  bossRage: number; // 0..100 (World Breaker Hulk)
+  bossForceFieldPct: number; // 0..100 (Scarlet Witch / Dr. Doom / God Emperor Doom)
+  bossIllusionActive: boolean; // Mysterio illusion fog / clones active
+  bossBattleworldActive: boolean; // God Emperor Doom reality shift active
+  bossTelekinesisActive: boolean; // Scarlet Witch lifting Spider-Man
+  bossStatusAlert: string | null;
+  playerSnared: boolean;
   witchesAlive: number;
   witchesTotal: number;
   bossMarkers: BossMapPoint[];

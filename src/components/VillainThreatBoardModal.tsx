@@ -4,8 +4,8 @@ import {
   Coins,
   Footprints,
   Lock,
-  ShieldAlert,
   Skull,
+  Sparkles,
   Swords,
   Wind,
   X,
@@ -24,6 +24,13 @@ interface VillainThreatBoardModalProps {
   onClose: () => void;
 }
 
+const SLOT_LABELS: Record<'primary' | 'secondary' | 'special' | 'ultimate', string> = {
+  primary: '1. PRI',
+  secondary: '2. SEC',
+  special: '3. SPC',
+  ultimate: '4. ULT',
+};
+
 export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = ({
   progress,
   activeBossId,
@@ -35,14 +42,14 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
   return (
     <div
       data-testid="villain-threat-board-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06090f]/86 px-3 sm:px-6 py-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06090f]/88 px-3 sm:px-6 py-4"
     >
-      <div className="w-full max-w-5xl bg-[#0b111c] border border-white/15 rounded-2xl shadow-2xl overflow-hidden text-white flex flex-col max-h-[90vh]">
+      <div className="w-full max-w-6xl bg-[#0b111c] border border-white/15 rounded-2xl shadow-2xl overflow-hidden text-white flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/10 bg-[#0e1624] shrink-0">
           <div>
             <p className="text-[11px] font-mono uppercase tracking-[0.24em] text-rose-400">
-              DHAKA SUPER-THREAT REGISTRY · 10 PROGRESSIVE TIERS
+              DHAKA SUPER-THREAT REGISTRY · 10 PROGRESSIVE TIERS (DIFFICULTY 10/100 → 100/100)
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-[0.06em] uppercase text-white mt-0.5">
               VILLAIN THREAT BOARD
@@ -80,7 +87,19 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
             const unlocked = isBossUnlocked(boss, progress.level);
             const defeated = defeatedSet.has(boss.id);
             const isActive = activeBossId === boss.id;
-            const scaled = computeScaledBossStats(boss.id, Math.max(1, progress.level), 1);
+            const scaled = computeScaledBossStats(
+              boss.id,
+              Math.max(1, progress.level, boss.unlockLevel),
+              1,
+            );
+
+            const movementLabel = boss.flight.canFly
+              ? boss.flight.canTeleport
+                ? 'Fly + Ground · Blink'
+                : 'Fly + Ground'
+              : boss.flight.canSuperJump
+                ? 'Ground + Super Jump'
+                : 'Ground Only';
 
             return (
               <div
@@ -89,15 +108,15 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
                 className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
                   unlocked
                     ? 'bg-[#111927] border-white/14'
-                    : 'bg-[#0c121d]/80 border-white/8 opacity-80'
+                    : 'bg-[#0c121d]/82 border-white/8 opacity-85'
                 }`}
               >
                 <div>
-                  {/* Top Row: Tier Badge + Name + Locomotion & Defeated Badges */}
+                  {/* Top Row: Tier Badge + Name + Difficulty + Color & Locomotion */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className="w-10 h-10 rounded-lg border flex flex-col items-center justify-center shrink-0 font-mono font-black leading-none"
+                        className="w-11 h-11 rounded-lg border flex flex-col items-center justify-center shrink-0 font-mono font-black leading-none"
                         style={{
                           backgroundColor: `${boss.accentColor}22`,
                           borderColor: `${boss.accentColor}77`,
@@ -113,6 +132,12 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
                           <h3 className="font-display text-lg font-bold tracking-[0.04em] uppercase text-white leading-tight truncate">
                             {boss.name}
                           </h3>
+                          <span
+                            data-testid={`boss-difficulty-${boss.id}`}
+                            className="px-1.5 py-0.5 rounded bg-white/10 border border-white/20 text-[10px] font-mono font-black text-white shrink-0"
+                          >
+                            {boss.difficulty}/100
+                          </span>
                           {defeated && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] font-mono font-bold uppercase text-emerald-300">
                               <CheckCircle2 className="w-2.5 h-2.5" />
@@ -120,44 +145,54 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] font-mono text-white/55 truncate">
-                          {boss.recommendedLevelLabel} · {boss.threatClass}
-                        </p>
+                        <div className="flex items-center gap-2 mt-0.5 flex-wrap text-[10px] font-mono">
+                          <span className="text-white/60">
+                            {boss.recommendedLevelLabel} · {boss.threatClass}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-white/80">
+                            <span
+                              className="w-2 h-2 rounded-full inline-block"
+                              style={{ backgroundColor: boss.accentColor }}
+                            />
+                            {boss.visualColorLabel}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Locomotion Badge */}
+                    {/* Strict Movement Capability Badge */}
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[9px] font-mono font-bold uppercase tracking-wider shrink-0 border ${
-                        boss.locomotion === 'ground'
-                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                          : 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                        boss.flight.canFly
+                          ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                          : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
                       }`}
                     >
-                      {boss.locomotion === 'ground' ? (
-                        <>
-                          <Footprints className="w-3 h-3" />
-                          Grounded
-                        </>
+                      {boss.flight.canFly ? (
+                        <Wind className="w-3 h-3" />
                       ) : (
-                        <>
-                          <Wind className="w-3 h-3" />
-                          Ground + Air
-                        </>
+                        <Footprints className="w-3 h-3" />
                       )}
+                      {movementLabel}
                     </span>
                   </div>
 
                   {/* Scaled Combat Stats Strip */}
-                  <div className="mt-3 grid grid-cols-3 gap-2 px-3 py-2 rounded-lg bg-black/40 border border-white/8 text-[11px] font-mono">
+                  <div className="mt-3 grid grid-cols-4 gap-2 px-3 py-2 rounded-lg bg-black/40 border border-white/8 text-[10px] font-mono">
                     <div>
                       <span className="text-white/45 block text-[9px]">SCALED HP</span>
-                      <span className="text-white font-bold">{scaled.maxHp} HP</span>
+                      <span className="text-white font-bold">{scaled.maxHp}</span>
                     </div>
                     <div>
-                      <span className="text-white/45 block text-[9px]">LIGHT / HEAVY / ULT</span>
+                      <span className="text-white/45 block text-[9px]">DEFENSE</span>
+                      <span className="text-sky-300 font-bold">
+                        {Math.round(scaled.defense * 100)}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-white/45 block text-[9px]">DMG (1–4)</span>
                       <span className="text-rose-300 font-bold">
-                        {scaled.lightDmg} / {scaled.heavyDmg} / {scaled.ultDmg}
+                        {scaled.primaryDmg}–{scaled.ultimateDmg}
                       </span>
                     </div>
                     <div>
@@ -169,15 +204,20 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
                     </div>
                   </div>
 
-                  {/* 3 Signature Moves */}
+                  {/* All 4 Unique Playable Moves */}
                   <div className="mt-2.5 space-y-1">
                     {boss.moves.map((mv) => (
                       <div
-                        key={mv.name}
+                        key={mv.slot}
                         className="flex items-baseline justify-between gap-2 text-[11px] leading-snug"
                       >
-                        <span className="font-semibold text-white/90 shrink-0">
-                          • {mv.name}
+                        <span className="font-semibold text-white/95 shrink-0">
+                          <span
+                            className="font-mono text-[9px] mr-1.5 px-1 py-0.5 rounded bg-white/8 text-white/75"
+                          >
+                            {SLOT_LABELS[mv.slot]}
+                          </span>
+                          {mv.name}
                         </span>
                         <span className="text-white/55 text-right truncate">{mv.summary}</span>
                       </div>
@@ -205,7 +245,7 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
                       </span>
                     </button>
                   ) : (
-                    <div className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-white/6 border border-white/10 text-white/45 font-mono text-xs font-bold uppercase tracking-[0.12em]">
+                    <div className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-white/6 border border-white/10 text-white/50 font-mono text-xs font-bold uppercase tracking-[0.12em]">
                       <Lock className="w-3.5 h-3.5" />
                       <span>UNLOCKS AT HERO LEVEL {boss.unlockLevel}</span>
                     </div>
@@ -217,10 +257,10 @@ export const VillainThreatBoardModal: React.FC<VillainThreatBoardModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="px-5 sm:px-6 py-3 border-t border-white/10 bg-[#090e17] flex items-center justify-between gap-3 text-xs text-white/60 shrink-0">
+        <div className="px-5 sm:px-6 py-3 border-t border-white/10 bg-[#090e17] flex items-center justify-between gap-3 text-xs text-white/65 shrink-0">
           <span className="inline-flex items-center gap-1.5">
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-            Bosses fight on Dhaka streets when you stay low and take to the skies when you swing high.
+            <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            Each villain runs dedicated AI: counter-parries, Rage meters, Force Fields, Telekinesis, and God Emperor Doom&apos;s Battleworld.
           </span>
           <button
             type="button"

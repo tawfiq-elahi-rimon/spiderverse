@@ -52,6 +52,8 @@ export interface AbilityPhysicsMods {
   brakePowerMult?: number;
   pushSpeedMs?: number;
   hpRegenPerSec?: number;
+  speedSlowMult?: number;
+  telekinesisLocked?: boolean;
 }
 
 export interface StepEvents {
@@ -378,6 +380,8 @@ export function stepPlayerSimulation(
   const brakePowerMult = abilityMods?.brakePowerMult ?? 1.0;
   const pushSpeedMs = abilityMods?.pushSpeedMs ?? 6.5;
   const hpRegenPerSec = abilityMods?.hpRegenPerSec ?? 3.5;
+  const speedSlowMult = abilityMods?.speedSlowMult ?? 1.0;
+  const telekinesisLocked = Boolean(abilityMods?.telekinesisLocked);
 
   const events: StepEvents = {
     jumped: false,
@@ -488,6 +492,7 @@ export function stepPlayerSimulation(
 
   // Begin Web Swing on E press (or hold in air / escape from water!)
   if (
+    !telekinesisLocked &&
     !inKnockback &&
     !inTrainCarry &&
     (input.swingJustPressed || (input.swingHeld && !state.swinging && !state.grounded && (state.airTime > 0.08 || state.inWater)))
@@ -697,7 +702,16 @@ export function stepPlayerSimulation(
   }
 
   // Apply forces per movement mode
-  if (inTrainCarry) {
+  if (telekinesisLocked) {
+    // Suspended mid-air by Scarlet Witch's Telekinetic Lift (position controlled by combat sim)
+    state.swinging = false;
+    state.anchor = null;
+    state.grounded = false;
+    state.diving = false;
+    state.wallClimbing = false;
+    state.wallClinging = false;
+    state.wallRunMode = 'none';
+  } else if (inTrainCarry) {
     // Stage 1 Unblocked Metro Train Impact: pinned strictly outside the diagonal front nose bumper for 1.25s,
     // then Stage 2 launches hero realistically upward & off to the side!
     const tr = trains.find((t) => t.id === state.trainCarryId) ?? null;
@@ -899,7 +913,8 @@ export function stepPlayerSimulation(
     const sprintSpd = PHYSICS.sprintSpeed * (0.94 + 0.06 * swingSpeedMult);
     const targetSpeed =
       (input.walk ? PHYSICS.walkSpeed : input.sprint ? sprintSpd : PHYSICS.runSpeed) *
-      wishMag;
+      wishMag *
+      speedSlowMult;
     const accel = 11.5;
     const blend = 1 - Math.exp(-accel * dt);
     state.vel.x += (wishX * targetSpeed - state.vel.x) * blend;

@@ -102,6 +102,28 @@ export function GameHud({
         />
       )}
 
+      {/* Scarlet Witch Telekinetic Lift Crimson Grip Edge Vignette */}
+      {hud.bossTelekinesisActive && (
+        <div
+          data-testid="telekinesis-vignette"
+          style={{
+            boxShadow: 'inset 0 0 95px 28px rgba(244, 63, 94, 0.62)',
+          }}
+          className="fixed inset-0 pointer-events-none animate-pulse"
+        />
+      )}
+
+      {/* Mysterio Illusion Arena Emerald Holographic Edge Vignette */}
+      {hud.bossIllusionActive && !hud.bossTelekinesisActive && (
+        <div
+          data-testid="illusion-vignette"
+          style={{
+            boxShadow: 'inset 0 0 85px 20px rgba(16, 185, 129, 0.34)',
+          }}
+          className="fixed inset-0 pointer-events-none"
+        />
+      )}
+
       {/* Subtle 3D Web-Swing Anchor Target Diamond */}
       {showAnchorReticle && (
         <div
@@ -393,14 +415,14 @@ export function GameHud({
 
       {/* Floating Top-Center Boss Health Bar + Dynamic Boundary/Action Banners */}
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-none max-w-[90vw]">
-        {/* Dynamic 10-Tier Boss Health Bar with Tier & Ground/Air Stance Badges */}
+        {/* Dynamic 10-Tier Boss Health Bar with Difficulty, Ground/Air Stance, Rage Meter, Force Field & Mechanic Alerts */}
         {hud.bossActive && (
           <div
             data-testid="boss-health-bar"
-            className="w-[320px] sm:w-[530px] bg-[#070b14]/94 border rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.72)]"
+            className="w-[330px] sm:w-[560px] bg-[#070b14]/94 border rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.72)]"
             style={{ borderColor: `${hud.bossAccentColor}99` }}
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.12em] uppercase">
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.11em] uppercase">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   data-testid="boss-tier-badge"
@@ -409,6 +431,14 @@ export function GameHud({
                 >
                   T{hud.bossTier || 1}
                 </span>
+                {hud.bossDifficulty > 0 && (
+                  <span
+                    data-testid="boss-difficulty-badge"
+                    className="hidden sm:inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-white/10 border border-white/20 text-white/90 shrink-0"
+                  >
+                    {hud.bossDifficulty}/100
+                  </span>
+                )}
                 <span
                   data-testid="boss-stance-badge"
                   className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 border ${
@@ -421,7 +451,23 @@ export function GameHud({
                 </span>
                 <span className="truncate text-white">{hud.bossTitle}</span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hud.bossBattleworldActive && (
+                  <span
+                    data-testid="boss-battleworld-badge"
+                    className="px-1.5 py-0.5 rounded bg-amber-400/25 border border-amber-300/70 text-amber-200 text-[9px]"
+                  >
+                    BATTLEWORLD
+                  </span>
+                )}
+                {hud.bossIllusionActive && (
+                  <span
+                    data-testid="boss-illusion-badge"
+                    className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-300/70 text-emerald-200 text-[9px]"
+                  >
+                    ILLUSION
+                  </span>
+                )}
                 {hud.bossWebbedSec > 0 && (
                   <span className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/60 text-sky-200 text-[9px]">
                     WEBBED {hud.bossWebbedSec.toFixed(1)}s
@@ -437,6 +483,8 @@ export function GameHud({
                 </span>
               </div>
             </div>
+
+            {/* Boss HP Bar */}
             <div className="w-full h-2.5 mt-1.5 rounded-full bg-black/70 border border-white/15 overflow-hidden">
               <div
                 style={{
@@ -446,6 +494,63 @@ export function GameHud({
                 className="h-full transition-all duration-100"
               />
             </div>
+
+            {/* World Breaker Hulk Live Rage Meter (0..100) */}
+            {hud.bossId === 'world-breaker-hulk' && (
+              <div data-testid="boss-rage-bar" className="mt-1.5">
+                <div className="flex items-center justify-between text-[9px] font-mono font-bold tracking-[0.14em] uppercase">
+                  <span className="text-lime-300">WORLD BREAKER RAGE</span>
+                  <span className={hud.bossRage >= 75 ? 'text-rose-300 animate-pulse' : 'text-lime-200'}>
+                    {hud.bossRage}% {hud.bossRage >= 85 ? '· CRITICAL' : ''}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 mt-0.5 rounded-full bg-black/75 border border-lime-400/35 overflow-hidden">
+                  <div
+                    style={{ width: `${Math.min(100, Math.max(0, hud.bossRage))}%` }}
+                    className={`h-full transition-all duration-100 ${
+                      hud.bossRage >= 75
+                        ? 'bg-gradient-to-r from-lime-400 via-amber-400 to-rose-500'
+                        : 'bg-gradient-to-r from-emerald-500 to-lime-400'
+                    }`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Scarlet Witch / Doctor Doom / God Emperor Doom Active Force Field Shield Bar */}
+            {hud.bossForceFieldPct > 0 && (
+              <div data-testid="boss-shield-bar" className="mt-1.5">
+                <div className="flex items-center justify-between text-[9px] font-mono font-bold tracking-[0.14em] uppercase">
+                  <span className="text-sky-200">ARCANE / COSMIC FORCE FIELD</span>
+                  <span className="text-white">{hud.bossForceFieldPct}%</span>
+                </div>
+                <div className="w-full h-1.5 mt-0.5 rounded-full bg-black/75 border border-sky-300/45 overflow-hidden">
+                  <div
+                    style={{ width: `${hud.bossForceFieldPct}%` }}
+                    className="h-full bg-gradient-to-r from-sky-300 via-white to-amber-300 transition-all duration-100"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Active Boss Mechanic / Telegraph Alert Line */}
+            {(hud.bossStatusAlert || hud.bossTelekinesisActive || hud.playerSnared) && (
+              <div
+                data-testid="boss-status-alert"
+                className="mt-1.5 flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-mono font-bold tracking-[0.12em] uppercase text-amber-200 border-t border-white/10 pt-1"
+              >
+                <span className="truncate">
+                  {hud.bossTelekinesisActive
+                    ? 'TELEKINETIC LIFT — WEB-TRAP SCARLET WITCH TO BREAK FREE!'
+                    : hud.bossStatusAlert || 'CHAOS SNARE — MOVEMENT SLOWED!'}
+                </span>
+                {hud.playerSnared && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-rose-200 shrink-0">
+                    SNARED
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 

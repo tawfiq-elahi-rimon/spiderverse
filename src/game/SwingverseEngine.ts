@@ -123,6 +123,9 @@ export class SwingverseEngine {
   private rimLight: THREE.DirectionalLight;
 
   private buildings: BuildingBox[];
+  private activeBuildings: BuildingBox[];
+  private atmosphereMode: 'normal' | 'battleworld' | 'illusion' = 'normal';
+  private battleworldCollidersMerged = false;
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
   private combatVisuals: CombatVisualSystem;
@@ -286,6 +289,7 @@ export class SwingverseEngine {
 
     // Dhaka City World (Shewrapara Center, Begum Rokeya Sarani, 60-70 Story Skyscrapers, MRT-6 Viaduct)
     this.buildings = generateCityBuildings();
+    this.activeBuildings = this.buildings;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.cityVisuals = buildCityScene(this.buildings, maxAniso);
     this.cityVisuals.setUnlockedRadius(this.unlockedRadiusM, this.playerProgress.level);
@@ -495,12 +499,13 @@ export class SwingverseEngine {
       this.player.yaw,
       this.buildings,
     );
-    this.combatVisuals.sync(this.combat, this.simTime, 0.016);
+    this.syncBattleworldAndAtmosphere(true);
+    this.combatVisuals.sync(this.combat, this.simTime, 0.016, this.player.pos);
     this.audio.playBossSpawn();
     this.actionBanner =
       targetBoss.summonsWitchesOnWave2 && nextWave >= 2
         ? `TIER ${targetBoss.tier} · ${targetBoss.name.toUpperCase()} & 3 LATVERIAN WITCHES!`
-        : `TIER ${targetBoss.tier} THREAT: ${targetBoss.name.toUpperCase()} IN DHAKA!`;
+        : `TIER ${targetBoss.tier} (${targetBoss.difficulty}/100): ${targetBoss.name.toUpperCase()} IN DHAKA!`;
     this.actionBannerTimer = 3.2;
     this.emitHud(true);
   }
@@ -688,7 +693,8 @@ export class SwingverseEngine {
     } else if (spawnParam === 'boss2') {
       this.triggerBossEncounter(2, 'dr-doom');
     } else {
-      this.combatVisuals.sync(this.combat, this.simTime, 0.016);
+      this.syncBattleworldAndAtmosphere(true);
+      this.combatVisuals.sync(this.combat, this.simTime, 0.016, this.player.pos);
     }
 
     this.syncCameraInstant();
@@ -697,7 +703,9 @@ export class SwingverseEngine {
 
   public setSkyPreset(skyId: SkyPresetId): void {
     this.skyPresetId = skyId;
+    this.atmosphereMode = 'normal';
     this.applySkyPreset(skyId);
+    this.syncBattleworldAndAtmosphere(false);
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -825,6 +833,63 @@ export class SwingverseEngine {
 
     this.cityVisuals.applyLightingMood(preset);
     this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
+  }
+
+  /**
+   * Synchronizes God Emperor Doom's reversible Battleworld floating platforms & golden-white cosmic skybox,
+   * plus Mysterio's emerald Illusion Arena haze, cleanly restoring normal Dhaka when the boss is defeated.
+   */
+  private syncBattleworldAndAtmosphere(forceRebuildColliders = false): void {
+    const bwActive = this.combat.battleworldActive && this.combat.battleworldColliders.length > 0;
+    if (bwActive !== this.battleworldCollidersMerged || (bwActive && forceRebuildColliders)) {
+      this.battleworldCollidersMerged = bwActive;
+      this.activeBuildings = bwActive
+        ? [...this.buildings, ...this.combat.battleworldColliders]
+        : this.buildings;
+    }
+
+    const desiredMode: 'normal' | 'battleworld' | 'illusion' = bwActive
+      ? 'battleworld'
+      : this.combat.illusionFogTimer > 0
+        ? 'illusion'
+        : 'normal';
+
+    if (desiredMode === this.atmosphereMode) return;
+    this.atmosphereMode = desiredMode;
+
+    if (desiredMode === 'battleworld') {
+      if (this.skyTexture) this.skyTexture.dispose();
+      this.skyTexture = createPaintedSkyTexture({
+        ...SKY_PRESETS.day,
+        zenith: '#2e2545',
+        midSky: '#b48a3e',
+        horizon: '#fffbeb',
+        sunCore: '#ffffff',
+        sunHalo: '#fef08a',
+        fogColor: '#fef3c7',
+        fogDensity: 0.00145,
+        keyLightColor: 0xfff8dc,
+        keyLightIntensity: 2.6,
+        hemiSkyColor: 0xfef9c3,
+        hemiGroundColor: 0x475569,
+        hemiIntensity: 1.35,
+        rimLightColor: 0xfde047,
+        isNight: false,
+      });
+      this.scene.background = this.skyTexture;
+      this.scene.fog = new THREE.FogExp2(0xfef3c7, 0.00145);
+      this.keyLight.color.setHex(0xfff8dc);
+      this.keyLight.intensity = 2.6;
+      this.hemiLight.color.setHex(0xfef9c3);
+      this.hemiLight.intensity = 1.35;
+      this.rimLight.color.setHex(0xfde047);
+    } else if (desiredMode === 'illusion') {
+      const base = SKY_PRESETS[this.skyPresetId];
+      this.scene.fog = new THREE.FogExp2(0x0b4f3a, Math.max(base.fogDensity, 0.0038));
+      this.rimLight.color.setHex(0x22ff99);
+    } else {
+      this.applySkyPreset(this.skyPresetId);
+    }
   }
 
   private rebuildCourseBeacons(overrideCheckpoints?: Checkpoint[]): void {
@@ -1427,7 +1492,7 @@ export class SwingverseEngine {
     );
     const totalBossMaxHp = this.combat.villains.reduce((s, v) => s + (!v.isDecoy ? v.maxHp : 0), 0);
     const bossTitle = activeBossDef
-      ? `${activeBossDef.name.toUpperCase()} — ${activeBossDef.title.toUpperCase()}`
+      ? activeBossDef.name.toUpperCase()
       : 'SUPERVILLAIN ENCOUNTER';
 
     this.callbacks.onHudUpdate({
@@ -1489,6 +1554,7 @@ export class SwingverseEngine {
       bossActive: this.combat.active,
       bossId: this.combat.activeBossId,
       bossTier: this.combat.activeBossTier,
+      bossDifficulty: this.combat.activeBossDifficulty,
       bossThreatClass: activeBossDef ? activeBossDef.threatClass : null,
       bossGrounded: Boolean(mainBossEntity?.isGrounded),
       bossAccentColor: this.combat.activeBossAccent,
@@ -1499,6 +1565,21 @@ export class SwingverseEngine {
         mainBossEntity && mainBossEntity.alive ? mainBossEntity.maxHp : Math.max(1, totalBossMaxHp),
       bossWebbedSec:
         mainBossEntity && mainBossEntity.alive ? Number(mainBossEntity.webbedTimer.toFixed(1)) : 0,
+      bossRage: mainBossEntity && mainBossEntity.alive ? Math.round(mainBossEntity.rage) : 0,
+      bossForceFieldPct:
+        mainBossEntity &&
+        mainBossEntity.alive &&
+        mainBossEntity.forceFieldMaxHp > 0 &&
+        mainBossEntity.forceFieldTimer > 0
+          ? Math.round((mainBossEntity.forceFieldHp / mainBossEntity.forceFieldMaxHp) * 100)
+          : 0,
+      bossIllusionActive:
+        this.combat.illusionFogTimer > 0 ||
+        this.combat.villains.some((v) => v.alive && v.isDecoy),
+      bossBattleworldActive: this.combat.battleworldActive,
+      bossTelekinesisActive: this.combat.telekinesisActive,
+      bossStatusAlert: this.combat.bossStatusAlert,
+      playerSnared: this.combat.playerSnareTimer > 0,
       witchesAlive,
       witchesTotal,
       bossMarkers,
@@ -1615,7 +1696,7 @@ export class SwingverseEngine {
         const events = stepPlayerSimulation(
           this.player,
           input,
-          this.buildings,
+          this.activeBuildings,
           this.course.checkpoints,
           this.activeCheckpointIndex,
           this.simTime,
@@ -1629,6 +1710,8 @@ export class SwingverseEngine {
             brakePowerMult: abilityStats.brakePowerMult,
             pushSpeedMs: abilityStats.pushSpeedMs,
             hpRegenPerSec: abilityStats.hpRegenPerSec,
+            speedSlowMult: this.combat.playerSnareTimer > 0 ? 0.58 : 1.0,
+            telekinesisLocked: this.combat.telekinesisActive,
           },
         );
 
@@ -1704,7 +1787,7 @@ export class SwingverseEngine {
           this.audio.playPlayerDamage();
         }
 
-        // Smart Context Left-Click Melee Combat when near Dr. Doom or Latverian Witches
+        // Smart Context Left-Click Melee Combat when near any Supervillain Boss or Minion
         if (input.attackJustPressed && events.brakingTargetKind === 'none' && !this.player.wallClinging) {
           const melee = performPlayerMeleeAttack(
             this.combat,
@@ -1713,7 +1796,15 @@ export class SwingverseEngine {
             abilityStats.meleeDamage,
             abilityStats.meleeStaggerSec,
           );
-          if (melee.hit) {
+          if (melee.wasCountered) {
+            this.damageFlash = 0.9;
+            this.lastDamageCause = `${melee.targetName ?? 'Red Skull'}'s Tactical Counterattack`;
+            this.audio.playPlayerDamage();
+            if (melee.bannerOverride) {
+              this.actionBanner = melee.bannerOverride;
+              this.actionBannerTimer = 2.0;
+            }
+          } else if (melee.hit) {
             this.audio.playMeleeHit(melee.comboStep);
             if (melee.hitPos) {
               this.spawnBurst(melee.hitPos.x, melee.hitPos.y, melee.hitPos.z, melee.comboStep >= 3 ? 16 : 9, 13);
@@ -1721,7 +1812,10 @@ export class SwingverseEngine {
             if (melee.comboStep >= 3) {
               this.hitstopTimer = 0.032;
             }
-            if (melee.targetDefeated && melee.targetName) {
+            if (melee.bannerOverride) {
+              this.actionBanner = melee.bannerOverride;
+              this.actionBannerTimer = 1.8;
+            } else if (melee.targetDefeated && melee.targetName && !melee.wasDecoy) {
               this.awardRewards(45, 65, `${melee.targetName} DEFEATED`);
               this.actionBanner = `${melee.targetName} DEFEATED!`;
               this.actionBannerTimer = 2.0;
@@ -1754,6 +1848,7 @@ export class SwingverseEngine {
           this.buildings,
           this.playerProgress.level,
         );
+        this.syncBattleworldAndAtmosphere(combatEvents.battleworldChanged);
         if (combatEvents.waveSpawned !== null) {
           this.audio.playBossSpawn();
         }
@@ -1960,8 +2055,8 @@ export class SwingverseEngine {
       }
     }
 
-    // Update Dr. Doom & Witches 3D rigs, Spider-Man rig, shadow, webs, particles & camera
-    this.combatVisuals.sync(this.combat, this.simTime, dt);
+    // Update all 10 Supervillain Bosses, Battleworld platforms, Spider-Man rig, shadow, webs, particles & camera
+    this.combatVisuals.sync(this.combat, this.simTime, dt, this.player.pos);
     this.spiderMan.updatePose(this.player, this.simTime, dt);
     this.shadowDisc.visible = this.player.grounded;
     if (this.player.grounded) {

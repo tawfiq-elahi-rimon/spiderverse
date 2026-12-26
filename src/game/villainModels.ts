@@ -14,6 +14,7 @@ export interface VillainRig {
   magicFlameRight?: THREE.Group;
   gliderGroup?: THREE.Group;
   haloGroup?: THREE.Group;
+  shieldMesh?: THREE.Mesh;
   webCocoon: THREE.Group;
   hitMaterials: THREE.MeshStandardMaterial[];
   baseEmissives: THREE.Color[];

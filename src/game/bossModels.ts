@@ -870,7 +870,7 @@ function createWorldBreakerHulkRig(): VillainRig {
   rightArm.rotation.z = 0.26;
   ctx.bodyGroup.add(leftArm, rightArm);
 
-  const seismicAura = createArcanePalmFlame(0xf59e0b);
+  const seismicAura = createArcanePalmFlame(0x4ade80);
   seismicAura.group.position.set(0, -1.36, 0.22);
   seismicAura.group.scale.setScalar(0.9);
   rightArm.add(seismicAura.group);
@@ -886,8 +886,8 @@ function createThanosRig(): VillainRig {
   const purpleSkinMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0x6b4d8a, roughness: 0.5, metalness: 0.08 }), true);
   const goldMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0xd9a738, roughness: 0.24, metalness: 0.9 }), true);
   const navyArmorMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0x1c2742, roughness: 0.38, metalness: 0.72 }), true);
-  const energyGoldMat = ctx.trackMat(new THREE.MeshBasicMaterial({ color: 0xfde047 }));
-  const energyRingMat = ctx.trackMat(new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.78 }));
+  const energyVioletMat = ctx.trackMat(new THREE.MeshBasicMaterial({ color: 0xa855f7 }));
+  const energyBlueRingMat = ctx.trackMat(new THREE.MeshBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.76 }));
 
   const leftLeg = buildHumanoidLeg(ctx, -1, { hipX: 0.36, thighMat: navyArmorMat, shinMat: goldMat, bootMat: navyArmorMat, kneeMat: goldMat, thickness: 1.32 });
   const rightLeg = buildHumanoidLeg(ctx, 1, { hipX: 0.36, thighMat: navyArmorMat, shinMat: goldMat, bootMat: navyArmorMat, kneeMat: goldMat, thickness: 1.32 });
@@ -931,7 +931,7 @@ function createThanosRig(): VillainRig {
     cheek.position.set(side * 0.24, -0.06, 0.08);
     headGroup.add(cheek);
 
-    const eye = new THREE.Mesh(ctx.trackGeo(new THREE.BoxGeometry(0.085, 0.03, 0.04)), energyGoldMat);
+    const eye = new THREE.Mesh(ctx.trackGeo(new THREE.BoxGeometry(0.085, 0.03, 0.04)), energyVioletMat);
     eye.position.set(side * 0.095, 0.04, 0.27);
     headGroup.add(eye);
   }
@@ -940,35 +940,30 @@ function createThanosRig(): VillainRig {
   capePivot.position.set(0, 2.8, -0.44);
   ctx.bodyGroup.add(capePivot);
 
-  const leftArm = buildHumanoidArm(ctx, -1, { shoulderX: 0.94, shoulderY: 2.8, pauldronMat: goldMat, upperMat: purpleSkinMat, forearmMat: goldMat, handMat: goldMat, thickness: 1.38, pauldronScale: 1.4 });
-  const rightArm = buildHumanoidArm(ctx, 1, { shoulderX: 0.94, shoulderY: 2.8, pauldronMat: goldMat, upperMat: purpleSkinMat, forearmMat: navyArmorMat, handMat: purpleSkinMat, thickness: 1.32, pauldronScale: 1.4 });
+  // Symmetric heavy armored Titan battle gauntlets (NO Infinity Stones / NO Infinity Gauntlet!)
+  const leftArm = buildHumanoidArm(ctx, -1, { shoulderX: 0.94, shoulderY: 2.8, pauldronMat: goldMat, upperMat: purpleSkinMat, forearmMat: goldMat, handMat: navyArmorMat, thickness: 1.36, pauldronScale: 1.42 });
+  const rightArm = buildHumanoidArm(ctx, 1, { shoulderX: 0.94, shoulderY: 2.8, pauldronMat: goldMat, upperMat: purpleSkinMat, forearmMat: goldMat, handMat: navyArmorMat, thickness: 1.36, pauldronScale: 1.42 });
   leftArm.rotation.z = -0.22;
   rightArm.rotation.z = 0.22;
   ctx.bodyGroup.add(leftArm, rightArm);
 
-  const gauntletGlowGroup = new THREE.Group();
-  gauntletGlowGroup.position.set(0, -1.18, 0.14);
-  const gauntletShell = new THREE.Mesh(ctx.trackGeo(new THREE.CylinderGeometry(0.28, 0.25, 0.68, 10)), goldMat);
-  gauntletGlowGroup.add(gauntletShell);
-  const stoneColors = [0x38bdf8, 0xfacc15, 0xef4444, 0xa855f7, 0x22c55e];
-  for (let i = 0; i < stoneColors.length; i++) {
-    const stone = new THREE.Mesh(
-      ctx.trackGeo(new THREE.OctahedronGeometry(0.055, 0)),
-      ctx.trackMat(new THREE.MeshBasicMaterial({ color: stoneColors[i] })),
-    );
-    stone.position.set(-0.14 + i * 0.07, -0.22, 0.25);
-    gauntletGlowGroup.add(stone);
-  }
-  const ring1 = new THREE.Mesh(ctx.trackGeo(new THREE.TorusGeometry(0.42, 0.04, 8, 18)), energyRingMat);
+  // Purple-blue kinetic Titan warlord impact rings (pure brute cosmic strength, zero stones)
+  const impactGlowGroup = new THREE.Group();
+  impactGlowGroup.position.set(0, -1.2, 0.14);
+  const warCuff = new THREE.Mesh(ctx.trackGeo(new THREE.CylinderGeometry(0.28, 0.26, 0.56, 10)), goldMat);
+  const cuffTrim = new THREE.Mesh(ctx.trackGeo(new THREE.TorusGeometry(0.29, 0.045, 6, 14)), navyArmorMat);
+  cuffTrim.rotation.x = Math.PI * 0.5;
+  impactGlowGroup.add(warCuff, cuffTrim);
+  const ring1 = new THREE.Mesh(ctx.trackGeo(new THREE.TorusGeometry(0.42, 0.04, 8, 18)), energyBlueRingMat);
   ring1.rotation.x = Math.PI * 0.45;
   const ring2Group = new THREE.Group();
-  const ring2 = new THREE.Mesh(ctx.trackGeo(new THREE.TorusGeometry(0.52, 0.03, 8, 18)), energyGoldMat);
+  const ring2 = new THREE.Mesh(ctx.trackGeo(new THREE.TorusGeometry(0.52, 0.032, 8, 18)), energyVioletMat);
   ring2.rotation.y = Math.PI * 0.4;
   ring2Group.add(ring2);
-  gauntletGlowGroup.add(ring1, ring2Group);
-  leftArm.add(gauntletGlowGroup);
+  impactGlowGroup.add(ring1, ring2Group);
+  leftArm.add(impactGlowGroup);
 
-  return ctx.finalize({ leftArm, rightArm, leftLeg, rightLeg, capePivot, magicFlame: gauntletGlowGroup, haloGroup: ring2Group, cocoonRadius: 1.05, cocoonHeight: 2.6, cocoonCenterY: 1.9 });
+  return ctx.finalize({ leftArm, rightArm, leftLeg, rightLeg, capePivot, magicFlame: impactGlowGroup, haloGroup: ring2Group, cocoonRadius: 1.05, cocoonHeight: 2.6, cocoonCenterY: 1.9 });
 }
 
 function createScarletWitchRig(): VillainRig {
