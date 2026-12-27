@@ -52,7 +52,7 @@ import {
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
 import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
-import { createRunwayTraffic, type RunwayTraffic } from './runwayTraffic';
+import { createAviation, type Aviation } from './aviation';
 import type {
   AbilityKey,
   BossId,
@@ -129,7 +129,7 @@ export class SwingverseEngine {
   private battleworldCollidersMerged = false;
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
-  private runwayTraffic: RunwayTraffic;
+  private aviation: Aviation;
   private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
@@ -301,9 +301,9 @@ export class SwingverseEngine {
     this.traffic = createDhakaTrafficSystem();
     this.scene.add(this.traffic.group);
 
-    // Periodic aircraft landings & takeoffs on the Old Tejgaon Airport runway
-    this.runwayTraffic = createRunwayTraffic();
-    this.scene.add(this.runwayTraffic.group);
+    // Airfield stands & helipads, runway traffic, city air traffic and helicopters
+    this.aviation = createAviation(this.buildings);
+    this.scene.add(this.aviation.group);
 
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
     this.combatVisuals = new CombatVisualSystem();
@@ -673,6 +673,7 @@ export class SwingverseEngine {
       abilityStats.maxHp,
     );
     this.combat = createCombatSimState(18);
+    this.aviation.contacts.reset();
     this.activeCheckpointIndex = 0;
     this.raceElapsedSec = 0;
     this.raceStarted = false;
@@ -1111,6 +1112,52 @@ export class SwingverseEngine {
     this.attackJustPressedQueued = false;
     this.webShotJustPressedQueued = false;
     return snap;
+  }
+
+  /** Right-click on a flying helicopter. Bosses keep priority over it. */
+  private tryWebTrapHelicopter(cooldownSec: number): boolean {
+    const combat = this.combat;
+    if (combat.webBlastCooldown > 0 || this.player.hp <= 0 || combat.telekinesisActive) return false;
+    const cosP = Math.cos(-this.camPitch);
+    const dir = this._v2.set(
+      Math.sin(this.player.yaw) * cosP,
+      Math.sin(-this.camPitch),
+      Math.cos(this.player.yaw) * cosP,
+    );
+    const from = this._v1.set(this.player.pos.x, this.player.pos.y + 2.1, this.player.pos.z);
+    const bossInSights = combat.villains.some((v) => {
+      if (!v.alive) return false;
+      const dx = v.pos.x - from.x;
+      const dy = v.pos.y + 1.8 * v.scale - from.y;
+      const dz = v.pos.z - from.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (combat.active && dist < 42) return true;
+      return dist <= 88 && (dx * dir.x + dy * dir.y + dz * dir.z) / dist > 0.68;
+    });
+    if (bossInSights) return false;
+    const heli = this.aviation.helicopters.findWebTarget(from, dir);
+    if (!heli || !this.aviation.helicopters.webTrap(heli)) return false;
+
+    combat.webBlastCooldown = cooldownSec;
+    combat.webBlastMaxCooldown = cooldownSec;
+    this.player.webShootAnimTimer = 0.28;
+    this.player.characterYaw = Math.atan2(heli.pos.x - from.x, heli.pos.z - from.z);
+    // Strands of silk from the shooter to the rotor hub
+    for (let i = 1; i <= 14; i++) {
+      const t = i / 14;
+      this.spawnBurst(
+        THREE.MathUtils.lerp(from.x, heli.pos.x, t),
+        THREE.MathUtils.lerp(from.y, heli.pos.y + 5, t),
+        THREE.MathUtils.lerp(from.z, heli.pos.z, t),
+        2,
+        2,
+      );
+    }
+    this.audio.playWebFire();
+    this.audio.playWebTrapHit();
+    this.actionBanner = 'HELICOPTER ROTOR WEBBED!';
+    this.actionBannerTimer = 2.4;
+    return true;
   }
 
   private spawnBurst(x: number, y: number, z: number, count: number, speed: number): void {
@@ -1648,7 +1695,23 @@ export class SwingverseEngine {
     // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & street traffic!
     this.cityVisuals.updateMetroTrains(dt, this.simTime);
     this.traffic.update(this.player.pos.z, dt);
-    if (this.phase !== 'paused') this.runwayTraffic.update(dt);
+    if (this.phase !== 'paused') {
+      this.aviation.update(dt, this.player.pos);
+      if (this.phase === 'playing') {
+        this.aviation.contacts.carry(this.player);
+        for (const dist of this.aviation.applyExplosions(this.player)) {
+          this.audio.playExplosion(dist);
+        }
+      }
+    }
+    const sound = this.aviation.soundState(this.player.pos);
+    this.audio.updateAviation(
+      sound.planeDist,
+      sound.heliDist,
+      sound.heliRpm,
+      sound.heliStutter,
+      this.phase === 'playing',
+    );
 
     // Update dynamic circular Dhaka horizon boundary intensity based on proximity to unlocked radius
     const boundaryWarningStart = Math.max(0, this.unlockedRadiusM - 540);
@@ -1700,6 +1763,11 @@ export class SwingverseEngine {
           this.raceElapsedSec += dt;
         }
 
+        const airAnchor =
+          input.swingHeld || input.swingJustPressed
+            ? this.aviation.contacts.findAirAnchor(this.player.pos, this.player.yaw, this.camPitch)
+            : null;
+
         const events = stepPlayerSimulation(
           this.player,
           input,
@@ -1719,11 +1787,12 @@ export class SwingverseEngine {
             hpRegenPerSec: abilityStats.hpRegenPerSec,
             speedSlowMult: this.combat.playerSnareTimer > 0 ? 0.58 : 1.0,
             telekinesisLocked: this.combat.telekinesisActive,
+            airAnchor,
           },
         );
 
-        // Gentle knockback off moving aircraft (no damage)
-        this.runwayTraffic.resolvePlayerCollision(this.player);
+        // Land on, ride, swing from and bump into aircraft (no damage)
+        this.aviation.contacts.resolve(this.player);
 
         // Apply Superhero Train / Vehicle Stopping + Forward Pushing Power!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
@@ -1834,7 +1903,7 @@ export class SwingverseEngine {
         }
 
         // Right-Click Web-Shooter Stun Blast!
-        if (input.webShotJustPressed) {
+        if (input.webShotJustPressed && !this.tryWebTrapHelicopter(abilityStats.webCooldownSec)) {
           const fired = firePlayerWebBlast(
             this.combat,
             this.player,
@@ -2122,7 +2191,7 @@ export class SwingverseEngine {
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
     this.traffic.dispose();
-    this.runwayTraffic.dispose();
+    this.aviation.dispose();
     this.combatVisuals.dispose();
     this.spiderMan.dispose();
     this.audio.dispose();

@@ -6,8 +6,6 @@ import {
   type AircraftModel,
 } from './aircraftModels';
 import { TEJGAON_RUNWAY } from './courses';
-import { PHYSICS } from './physics';
-import type { PlayerSimState } from './types';
 
 /**
  * Periodic landings and takeoffs on the Old Tejgaon Airport strip.
@@ -52,9 +50,6 @@ interface Flight {
   pitch: number;
   speed: number;
   willTakeoff: boolean;
-  /** Player position in this plane's space last frame, for swept collision. */
-  prevLocal: THREE.Vector3;
-  hasPrev: boolean;
 }
 
 interface Puff {
@@ -67,8 +62,8 @@ interface Puff {
 export interface RunwayTraffic {
   group: THREE.Group;
   update: (dt: number) => void;
-  /** Pushes the player out of any aircraft. Returns true on contact. Never deals damage. */
-  resolvePlayerCollision: (player: PlayerSimState) => boolean;
+  /** The four pooled models, so contact physics and audio can follow them. */
+  models: AircraftModel[];
   getActiveFlights: () => { kind: AircraftKind; phase: FlightPhase; x: number; y: number; z: number }[];
   dispose: () => void;
 }
@@ -84,8 +79,6 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
   const group = new THREE.Group();
   group.position.set(TEJGAON_RUNWAY.centerX, 0, TEJGAON_RUNWAY.centerZ);
   group.rotation.y = TEJGAON_RUNWAY.rotationY;
-  const cosR = Math.cos(TEJGAON_RUNWAY.rotationY);
-  const sinR = Math.sin(TEJGAON_RUNWAY.rotationY);
 
   // One pre-built model per type, reused forever
   const flights: Flight[] = KINDS.map((kind) => {
@@ -94,7 +87,7 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
     group.add(model.root);
     return {
       model, phase: 'idle', timer: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0,
-      willTakeoff: false, prevLocal: new THREE.Vector3(), hasPrev: false,
+      willTakeoff: false,
     };
   });
 
@@ -184,7 +177,6 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
     f.pitch = 0.035;
     f.speed = AIRCRAFT_SPECS[f.model.kind].approachSpeed;
     f.willTakeoff = rng() < TAKEOFF_CHANCE;
-    f.hasPrev = false;
     f.model.setOpacity(1);
     f.model.gear.visible = true;
     f.model.root.visible = true;
@@ -299,100 +291,6 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
     updateSmoke(dt);
   };
 
-  // Scratch objects, so collision never allocates
-  const local = new THREE.Vector3();
-  const sample = new THREE.Vector3();
-  const push = new THREE.Vector3();
-  const inverse = new THREE.Quaternion();
-  const padXZ = PHYSICS.playerRadius;
-  const halfH = PHYSICS.playerHeight / 2;
-
-  /** Finds the shallowest way out of the first box containing `p`; writes it into `push`. */
-  const findPush = (p: THREE.Vector3, model: AircraftModel, allowDown: boolean): boolean => {
-    for (const b of model.hitBoxes) {
-      const dx = p.x - b.cx;
-      const dy = p.y - b.cy;
-      const dz = p.z - b.cz;
-      const ox = b.hx + padXZ - Math.abs(dx);
-      const oy = b.hy + halfH - Math.abs(dy);
-      const oz = b.hz + padXZ - Math.abs(dz);
-      if (ox <= 0 || oy <= 0 || oz <= 0) continue;
-      const canY = allowDown || dy >= 0;
-      if (canY && oy <= ox && oy <= oz) push.set(0, Math.sign(dy || 1) * oy, 0);
-      else if (ox <= oz) push.set(Math.sign(dx || 1) * ox, 0, 0);
-      else push.set(0, 0, Math.sign(dz || 1) * oz);
-      return true;
-    }
-    return false;
-  };
-
-  const resolvePlayerCollision = (player: PlayerSimState): boolean => {
-    let hit = false;
-    for (const f of flights) {
-      if (f.phase === 'idle' || f.phase === 'fade') continue;
-      // World -> runway-local -> plane-local (using the player's mid-body point)
-      const wx = player.pos.x - TEJGAON_RUNWAY.centerX;
-      const wz = player.pos.z - TEJGAON_RUNWAY.centerZ;
-      local.set(
-        wx * cosR - wz * sinR - f.x,
-        player.pos.y + halfH - f.y,
-        wx * sinR + wz * cosR - f.z,
-      );
-      inverse.copy(f.model.root.quaternion).invert();
-      local.applyQuaternion(inverse);
-
-      const travel = f.hasPrev ? local.distanceTo(f.prevLocal) : 0;
-      // Sweep between frames so a fast dive cannot tunnel through the hull
-      const steps = travel > 1.2 && travel < 30 ? Math.min(20, Math.ceil(travel / 1.2)) : 1;
-      let found = false;
-      for (let i = 1; i <= steps && !found; i++) {
-        if (steps === 1) sample.copy(local);
-        else sample.lerpVectors(f.prevLocal, local, i / steps);
-        found = findPush(sample, f.model, player.pos.y > 6);
-      }
-      if (!found) {
-        f.prevLocal.copy(local);
-        f.hasPrev = true;
-        continue;
-      }
-
-      hit = true;
-      local.copy(sample).add(push);
-      // Another part of the airframe may overlap the exit point (wing root, engines)
-      for (let i = 0; i < 4 && findPush(local, f.model, false); i++) local.add(push);
-      f.prevLocal.copy(local);
-      f.hasPrev = true;
-
-      local.applyQuaternion(f.model.root.quaternion);
-      const rx = local.x + f.x;
-      const rz = local.z + f.z;
-      player.pos.x = TEJGAON_RUNWAY.centerX + rx * cosR + rz * sinR;
-      player.pos.z = TEJGAON_RUNWAY.centerZ - rx * sinR + rz * cosR;
-      player.pos.y = Math.max(0, local.y + f.y - halfH);
-
-      // Knock away from the hull, carrying a little of the plane's momentum
-      push.applyQuaternion(f.model.root.quaternion).normalize();
-      const nx = push.x * cosR + push.z * sinR;
-      const nz = -push.x * sinR + push.z * cosR;
-      const heading = f.yaw + TEJGAON_RUNWAY.rotationY;
-      const carry = Math.min(16, f.speed * 0.25);
-      player.vel.x = nx * 18 + Math.sin(heading) * carry;
-      player.vel.z = nz * 18 + Math.cos(heading) * carry;
-      player.vel.y = push.y < -0.5 ? -8 : Math.max(9, push.y * 16);
-      player.grounded = false;
-      player.swinging = false;
-      player.anchor = null;
-      player.diving = false;
-      player.wallClimbing = false;
-      player.wallClinging = false;
-      player.wallRunMode = 'none';
-      player.knockbackTimer = 0.45;
-      player.knockbackStrength = 0.6;
-      player.cameraTrauma = Math.min(1, player.cameraTrauma + 0.3);
-    }
-    return hit;
-  };
-
   const getActiveFlights = () =>
     flights
       .filter((f) => f.phase !== 'idle')
@@ -411,5 +309,5 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
     group.clear();
   };
 
-  return { group, update, resolvePlayerCollision, getActiveFlights, dispose };
+  return { group, models: flights.map((f) => f.model), update, getActiveFlights, dispose };
 }

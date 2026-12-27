@@ -4,6 +4,11 @@ export class SwingAudio {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private unlocked = false;
+  private jetGain: GainNode | null = null;
+  private jetFilter: BiquadFilterNode | null = null;
+  private heliGain: GainNode | null = null;
+  private chop: OscillatorNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
 
   public isMuted(): boolean {
     return this.muted;
@@ -34,6 +39,7 @@ export class SwingAudio {
       this.ctx = new AudioCtx();
       this.unlocked = true;
       this.setupWindLoop();
+      this.setupAviationLoops();
     } catch {
       // AudioContext unavailable in restricted headless contexts
     }
@@ -71,6 +77,117 @@ export class SwingAudio {
 
     this.windFilter = filter;
     this.windGain = gain;
+  }
+
+  private setupAviationLoops(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    this.noiseBuffer = buffer;
+    const noise = () => {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.start();
+      return src;
+    };
+
+    // Jet roar: band-passed noise plus a low turbine hum
+    const jetGain = ctx.createGain();
+    jetGain.gain.value = 0;
+    jetGain.connect(ctx.destination);
+    const jetFilter = ctx.createBiquadFilter();
+    jetFilter.type = 'bandpass';
+    jetFilter.frequency.value = 500;
+    jetFilter.Q.value = 0.7;
+    noise().connect(jetFilter).connect(jetGain);
+    const hum = ctx.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.value = 92;
+    const humLevel = ctx.createGain();
+    humLevel.gain.value = 0.12;
+    hum.connect(humLevel).connect(jetGain);
+    hum.start();
+
+    // Rotor chop: low-passed noise pulsed by a sawtooth at blade-pass rate
+    const heliGain = ctx.createGain();
+    heliGain.gain.value = 0;
+    heliGain.connect(ctx.destination);
+    const pulse = ctx.createGain();
+    pulse.gain.value = 0.5;
+    const chop = ctx.createOscillator();
+    chop.type = 'sawtooth';
+    chop.frequency.value = 14;
+    const depth = ctx.createGain();
+    depth.gain.value = -0.5;
+    chop.connect(depth).connect(pulse.gain);
+    chop.start();
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 260;
+    noise().connect(low).connect(pulse).connect(heliGain);
+
+    this.jetGain = jetGain;
+    this.jetFilter = jetFilter;
+    this.heliGain = heliGain;
+    this.chop = chop;
+  }
+
+  /** Distance-attenuated plane and helicopter loops. Silent when muted or not playing. */
+  public updateAviation(
+    planeDist: number,
+    heliDist: number,
+    heliRpm: number,
+    stutter: boolean,
+    active: boolean,
+  ): void {
+    if (!this.ctx || !this.jetGain || !this.jetFilter || !this.heliGain || !this.chop) return;
+    const now = this.ctx.currentTime;
+    const on = active && !this.muted;
+    const jet = on ? Math.max(0, 1 - planeDist / 450) ** 2 : 0;
+    let heli = on ? Math.max(0, 1 - heliDist / 380) ** 2 * Math.min(1, 0.3 + heliRpm) : 0;
+    if (stutter && Math.random() < 0.4) heli *= 0.15;
+    this.jetGain.gain.setTargetAtTime(jet * 0.22, now, on ? 0.12 : 0.03);
+    this.jetFilter.frequency.setTargetAtTime(350 + jet * 900, now, 0.12);
+    this.heliGain.gain.setTargetAtTime(heli * 0.55, now, on ? 0.06 : 0.03);
+    this.chop.frequency.setTargetAtTime(3 + heliRpm * 13, now, 0.08);
+  }
+
+  public playExplosion(distance: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const level = Math.max(0, 1 - distance / 600) ** 2;
+    if (level <= 0) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const boom = ctx.createOscillator();
+    const boomGain = ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(95, now);
+    boom.frequency.exponentialRampToValueAtTime(28, now + 0.7);
+    boomGain.gain.setValueAtTime(0.5 * level, now);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+    boom.connect(boomGain).connect(ctx.destination);
+    boom.start(now);
+    boom.stop(now + 0.95);
+
+    // Blast rumble, then a few crackles of falling debris
+    for (let i = 0; i < 6; i++) {
+      const at = now + (i === 0 ? 0 : 0.15 + i * 0.12 + Math.random() * 0.08);
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = i === 0 ? 'lowpass' : 'highpass';
+      filter.frequency.value = i === 0 ? 700 : 2200;
+      const gain = ctx.createGain();
+      const length = i === 0 ? 0.8 : 0.06;
+      gain.gain.setValueAtTime((i === 0 ? 0.45 : 0.14) * level, at);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + length);
+      src.connect(filter).connect(gain).connect(ctx.destination);
+      src.start(at);
+      src.stop(at + length);
+    }
   }
 
   public updateWind(speedKmh: number, active: boolean): void {

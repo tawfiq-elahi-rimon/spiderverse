@@ -52,7 +52,21 @@ export const AIRCRAFT_SPECS: Record<AircraftKind, AircraftSpec> = {
   },
 };
 
+/**
+ * Walkable top surface in model space. Values are interpolated from the centerline
+ * (|x| = xMin) out to |x| = xMax, which lets one shape describe a swept, dihedral wing.
+ */
+export interface Deck {
+  xMin: number;
+  xMax: number;
+  y: number;
+  ySlope: number;
+  zBack: [number, number];
+  zFront: [number, number];
+}
+
 export interface AircraftModel {
+  decks: Deck[];
   kind: AircraftKind;
   root: THREE.Group;
   gear: THREE.Object3D;
@@ -324,6 +338,20 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
     ...engineBoxes,
   ];
 
+  const decks: Deck[] = [
+    // Top of the fuselage
+    { xMin: 0, xMax: R * 0.95, y: Y + R, ySlope: 0, zBack: [-0.22 * L, -0.22 * L], zFront: [0.34 * L, 0.34 * L] },
+    // Both wings (mirrored through |x|)
+    {
+      xMin: 0,
+      xMax: S,
+      y: wingY + wingThick,
+      ySlope: dihedral,
+      zBack: [-0.08 * L, (0.085 - sweep) * L],
+      zFront: [0.14 * L, (0.14 - sweep) * L],
+    },
+  ];
+
   const setOpacity = (opacity: number) => {
     const transparent = opacity < 1;
     for (const mat of Object.values(materials)) {
@@ -336,5 +364,5 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
     lights.visible = opacity > 0.5;
   };
 
-  return { kind, root, gear, propeller, strobe, lights, hitBoxes, setOpacity };
+  return { kind, root, gear, propeller, strobe, lights, hitBoxes, decks, setOpacity };
 }

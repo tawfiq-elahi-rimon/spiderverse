@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import * as THREE from 'three';
-import { TEJGAON_RUNWAY } from './courses';
-import { createInitialPlayerState } from './physics';
 import { createRunwayTraffic, RUNWAY_Y } from './runwayTraffic';
 
 function seeded(seed: number) {
@@ -35,22 +32,3 @@ test('aircraft stay on or above the runway, never exceed two, and keep apart', (
   traffic.dispose();
 });
 
-test('touching a plane pushes the player out without damage', () => {
-  const traffic = createRunwayTraffic(seeded(3));
-  for (let i = 0; i < 60 * 8; i++) traffic.update(1 / 60);
-  const [f] = traffic.getActiveFlights();
-  assert.ok(f);
-  const at = new THREE.Vector3(f.x, f.y + 2, f.z)
-    .applyAxisAngle(new THREE.Vector3(0, 1, 0), TEJGAON_RUNWAY.rotationY);
-  const player = createInitialPlayerState(
-    { x: TEJGAON_RUNWAY.centerX + at.x, y: at.y, z: TEJGAON_RUNWAY.centerZ + at.z },
-    0,
-  );
-  const hp = player.hp;
-  assert.equal(traffic.resolvePlayerCollision(player), true);
-  assert.equal(player.hp, hp);
-  assert.ok(Number.isFinite(player.pos.x + player.pos.y + player.pos.z));
-  assert.ok(Math.hypot(player.vel.x, player.vel.z, player.vel.y) > 5);
-  assert.equal(traffic.resolvePlayerCollision(player), false);
-  traffic.dispose();
-});

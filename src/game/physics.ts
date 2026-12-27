@@ -54,6 +54,8 @@ export interface AbilityPhysicsMods {
   hpRegenPerSec?: number;
   speedSlowMult?: number;
   telekinesisLocked?: boolean;
+  /** Web anchor on a flying aircraft. When set, it wins over building anchors. */
+  airAnchor?: SwingAnchor | null;
 }
 
 export interface StepEvents {
@@ -497,7 +499,9 @@ export function stepPlayerSimulation(
     !inTrainCarry &&
     (input.swingJustPressed || (input.swingHeld && !state.swinging && !state.grounded && (state.airTime > 0.08 || state.inWater)))
   ) {
-    let anchor = findBestSwingAnchor(state.pos, state.vel, state.yaw, buildings, moveSide, lookPitch);
+    let anchor =
+      (abilityMods?.airAnchor ? { ...abilityMods.airAnchor, point: { ...abilityMods.airAnchor.point } } : null) ??
+      findBestSwingAnchor(state.pos, state.vel, state.yaw, buildings, moveSide, lookPitch);
     // Allow reliable web-escape out of Agargaon Lake if player presses E in water
     if (!anchor && state.inWater && input.swingJustPressed) {
       anchor = {
