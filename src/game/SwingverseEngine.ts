@@ -52,6 +52,7 @@ import {
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
 import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
+import { createRunwayTraffic, type RunwayTraffic } from './runwayTraffic';
 import type {
   AbilityKey,
   BossId,
@@ -128,6 +129,7 @@ export class SwingverseEngine {
   private battleworldCollidersMerged = false;
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
+  private runwayTraffic: RunwayTraffic;
   private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
@@ -298,6 +300,10 @@ export class SwingverseEngine {
     // Lively Bangladeshi Street Traffic along Begum Rokeya Sarani
     this.traffic = createDhakaTrafficSystem();
     this.scene.add(this.traffic.group);
+
+    // Periodic aircraft landings & takeoffs on the Old Tejgaon Airport runway
+    this.runwayTraffic = createRunwayTraffic();
+    this.scene.add(this.runwayTraffic.group);
 
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
     this.combatVisuals = new CombatVisualSystem();
@@ -1642,6 +1648,7 @@ export class SwingverseEngine {
     // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & street traffic!
     this.cityVisuals.updateMetroTrains(dt, this.simTime);
     this.traffic.update(this.player.pos.z, dt);
+    if (this.phase !== 'paused') this.runwayTraffic.update(dt);
 
     // Update dynamic circular Dhaka horizon boundary intensity based on proximity to unlocked radius
     const boundaryWarningStart = Math.max(0, this.unlockedRadiusM - 540);
@@ -1714,6 +1721,9 @@ export class SwingverseEngine {
             telekinesisLocked: this.combat.telekinesisActive,
           },
         );
+
+        // Gentle knockback off moving aircraft (no damage)
+        this.runwayTraffic.resolvePlayerCollision(this.player);
 
         // Apply Superhero Train / Vehicle Stopping + Forward Pushing Power!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
@@ -2112,6 +2122,7 @@ export class SwingverseEngine {
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
     this.traffic.dispose();
+    this.runwayTraffic.dispose();
     this.combatVisuals.dispose();
     this.spiderMan.dispose();
     this.audio.dispose();
