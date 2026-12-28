@@ -170,6 +170,7 @@ export interface VillainSimState {
   webbedTimer: number;
   hitFlashTimer: number;
   alive: boolean;
+  deathRecorded?: boolean;
   strafeDir: -1 | 1;
   hoverPhase: number;
   homeOffsetAngle: number;
@@ -238,6 +239,16 @@ export interface BattleworldPlatform {
 
 export interface CombatSimState {
   wave: number;
+  /** Universal sequential gauntlet stage: 1..10 (Mysterio..God Emperor Doom), 11 = Final All-10 Wave */
+  gauntletStage: number;
+  /** How many full 11-stage gauntlet cycles have been started (starts at 1) */
+  gauntletCycle: number;
+  /** True when Stage 11 (All 10 Villains Simultaneously) is currently active */
+  isFinalAllTenWave: boolean;
+  /** Total main bosses spawned in current encounter (1 for Stages 1-10, 10 for Stage 11) */
+  totalBossesInEncounter: number;
+  /** ID of the boss last damaged by the player for top-HUD focus during Stage 11 */
+  focusedBossEntityId: string | null;
   active: boolean;
   activeBossId: BossId | null;
   activeBossTier: number;
@@ -278,8 +289,11 @@ export interface CombatSimState {
 export interface CombatStepEvents {
   waveSpawned: number | null;
   bossSpawnedId: BossId | null;
+  finalWaveSpawned: boolean;
   waveCleared: number | null;
   bossDefeatedId: BossId | null;
+  defeatedBossIdsThisStep: BossId[];
+  gauntletCompleted: boolean;
   villainsDefeatedThisStep: number;
   playerDamageTaken: number;
   playerDamageCause: string | null;

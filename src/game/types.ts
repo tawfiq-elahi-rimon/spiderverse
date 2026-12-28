@@ -400,6 +400,12 @@ export interface HudSnapshot {
   bossGrounded: boolean;
   bossAccentColor: string;
   bossWave: number;
+  gauntletStage: number; // 1..10 solo stages, 11 = Final All-10 Wave
+  gauntletCycle: number;
+  isFinalAllTenWave: boolean;
+  remainingBossesInEncounter: number;
+  totalBossesInEncounter: number;
+  nextBossSpawnSec: number;
   bossTitle: string;
   bossHp: number;
   bossMaxHp: number;

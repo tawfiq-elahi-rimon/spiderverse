@@ -306,11 +306,15 @@ export function GameHud({
                 type="button"
                 onClick={onTriggerBoss}
                 data-testid="hud-summon-boss-btn"
-                title="Summon Recommended Boss Encounter Now"
+                title={
+                  hud.gauntletStage >= 11
+                    ? 'Summon Stage 11: Final All-10 Villain Ambush Now'
+                    : `Summon Gauntlet Stage ${hud.gauntletStage} Now`
+                }
                 className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-emerald-950/92 border border-emerald-400/60 hover:bg-emerald-900 text-emerald-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
               >
                 <Skull className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Summon</span>
+                <span>{hud.gauntletStage >= 11 ? 'Summon All-10' : `Summon S${hud.gauntletStage}`}</span>
               </button>
             )}
 
@@ -415,15 +419,42 @@ export function GameHud({
 
       {/* Floating Top-Center Boss Health Bar + Dynamic Boundary/Action Banners */}
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-none max-w-[90vw]">
-        {/* Dynamic 10-Tier Boss Health Bar with Difficulty, Ground/Air Stance, Rage Meter, Force Field & Mechanic Alerts */}
+        {/* Dynamic 10-Tier Boss Health Bar with Gauntlet Stage, Final All-10 Counter, Ground/Air Stance, Rage Meter & Force Field */}
         {hud.bossActive && (
           <div
             data-testid="boss-health-bar"
             className="w-[330px] sm:w-[560px] bg-[#070b14]/94 border rounded-[6px] px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.72)]"
-            style={{ borderColor: `${hud.bossAccentColor}99` }}
+            style={{ borderColor: hud.isFinalAllTenWave ? '#f59e0b' : `${hud.bossAccentColor}99` }}
           >
+            {/* Stage 11 Final All-10 Wave Live Remaining Counter Banner */}
+            {hud.isFinalAllTenWave && (
+              <div
+                data-testid="final-wave-counter"
+                className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-amber-400/35 text-[10px] font-mono font-black tracking-[0.14em] uppercase"
+              >
+                <span className="inline-flex items-center gap-1.5 text-amber-300">
+                  <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>
+                    FINAL GAUNTLET · ALL 10 VILLAINS
+                    {hud.gauntletCycle > 1 ? ` · CYCLE ${hud.gauntletCycle}` : ''}
+                  </span>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/70 text-rose-100 shrink-0">
+                  {hud.remainingBossesInEncounter} / {hud.totalBossesInEncounter || 10} REMAINING
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono font-bold tracking-[0.11em] uppercase">
               <div className="flex items-center gap-1.5 min-w-0">
+                {!hud.isFinalAllTenWave && (
+                  <span
+                    data-testid="gauntlet-stage-badge"
+                    className="px-1.5 py-0.5 rounded text-[9px] font-black bg-white/12 border border-white/25 text-white shrink-0"
+                  >
+                    S{Math.min(10, Math.max(1, hud.gauntletStage))}/10
+                  </span>
+                )}
                 <span
                   data-testid="boss-tier-badge"
                   className="px-1.5 py-0.5 rounded text-[9px] font-black text-[#090d16] shrink-0"

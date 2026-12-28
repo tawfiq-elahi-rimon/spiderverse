@@ -296,7 +296,7 @@ export function TitleOverlay({
                   </span>
                 </div>
                 <div className="text-[11px] text-white/55 mt-0.5">
-                  10 Progressive Bosses · Mysterio → God Emperor Doom
+                  Universal 10-Stage Gauntlet → All-10 Finale
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-rose-400 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />

@@ -1,5 +1,6 @@
 import { Map as MapIcon, Play, RotateCcw, Shield, Skull, Sliders, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { BUILTIN_COURSES, SKY_PRESET_ORDER, SKY_PRESETS } from '../game/courses';
+import { getGraphicsConfig } from '../game/graphicsConfig';
 import type { CourseId, GraphicsQuality, SkyPresetId } from '../game/types';
 
 interface PauseModalProps {
@@ -242,6 +243,7 @@ export function PauseModal({
                     key={q.id}
                     type="button"
                     data-testid={`quality-${q.id}`}
+                    aria-pressed={graphicsQuality === q.id}
                     onClick={() => onSelectQuality(q.id)}
                     className={`py-1.5 rounded-[4px] border text-xs font-semibold cursor-pointer ${
                       graphicsQuality === q.id
@@ -253,6 +255,22 @@ export function PauseModal({
                   </button>
                 ))}
               </div>
+              {(() => {
+                const cfg = getGraphicsConfig(graphicsQuality);
+                const features = cfg.enablePBRMaps
+                  ? cfg.enablePlanarReflections
+                    ? 'PBR · Soft Shadows · Filmic'
+                    : 'PBR · Soft Shadows'
+                  : 'Flat Fast Shaders · Shadows Off';
+                return (
+                  <div
+                    data-testid="quality-summary"
+                    className="mt-2 text-[10px] text-white/55 tracking-wide"
+                  >
+                    Draw {cfg.chunkDrawRadius}m · {cfg.maxPixelRatio.toFixed(1)}× DPR · {features}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="bg-white/[0.03] border border-white/10 rounded-[4px] p-3.5">

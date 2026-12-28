@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import {
+  expandBoundingBox,
+  getChunkCenter,
+  getChunkCoord,
+  getChunkKey,
+  type SpatialChunk,
+} from './chunkStreaming';
+import {
   AGARGAON_LAKE,
   ALL_METRO_STATIONS,
   DHAKA_LEVEL0_RADIUS_M,
@@ -7,11 +14,10 @@ import {
   getCorridorCenterX,
   getCorridorTangentYaw,
   getUnlockedStations,
-  isInsideAgargaonLake,
-  isInsideTejgaonRunway,
   worldToLatLng,
 } from './courses';
 import type { SkyPreset } from './courses';
+import type { GraphicsQualityConfig } from './graphicsConfig';
 import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
@@ -42,6 +48,7 @@ export interface TrainPositionSample {
 
 export interface CityVisuals {
   group: THREE.Group;
+  chunks: SpatialChunk[];
   updateMetroTrains: (dt: number, simTime: number) => void;
   getTrainWorldPositions: () => TrainPositionSample[];
   getTrainColliders: () => TrainCollider[];
@@ -56,6 +63,7 @@ export interface CityVisuals {
   setBoundaryIntensity: (alpha: number, simTime: number) => void;
   setUnlockedRadius: (radiusM: number, playerLevel: number) => void;
   applyLightingMood: (preset: SkyPreset) => void;
+  applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
   dispose: () => void;
 }
 
@@ -171,10 +179,71 @@ export function buildCityScene(
   const staticGroup = new THREE.Group();
   group.add(staticGroup);
 
+  // --- GTA-Style 280m × 280m Spatial Chunk Accumulator (centered on Shewrapara 0, 0) ---
+  interface ChunkBuildRecord {
+    key: string;
+    gx: number;
+    gz: number;
+    centerX: number;
+    centerZ: number;
+    bounds: THREE.Box3;
+    group: THREE.Group;
+    buildings: BuildingBox[];
+  }
+  const chunkMap = new Map<string, ChunkBuildRecord>();
+  const tmpBoundPt = new THREE.Vector3();
+
+  const getOrCreateChunk = (worldX: number, worldZ: number): ChunkBuildRecord => {
+    const gx = getChunkCoord(worldX);
+    const gz = getChunkCoord(worldZ);
+    const key = getChunkKey(gx, gz);
+    let rec = chunkMap.get(key);
+    if (!rec) {
+      rec = {
+        key,
+        gx,
+        gz,
+        centerX: getChunkCenter(gx),
+        centerZ: getChunkCenter(gz),
+        bounds: new THREE.Box3(),
+        group: new THREE.Group(),
+        buildings: [],
+      };
+      rec.group.name = `dhaka-chunk-${key}`;
+      chunkMap.set(key, rec);
+    }
+    return rec;
+  };
+
+  const expandChunkBounds = (
+    chunk: ChunkBuildRecord,
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ): void => {
+    tmpBoundPt.set(minX, minY, minZ);
+    chunk.bounds.expandByPoint(tmpBoundPt);
+    tmpBoundPt.set(maxX, maxY, maxZ);
+    chunk.bounds.expandByPoint(tmpBoundPt);
+  };
+
+  // Partition every solid collider (buildings, stations, piers) into its owning 280m chunk
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const ch = getOrCreateChunk(b.x, b.z);
+    ch.buildings.push(b);
+    const hw = b.width * 0.5 + 1.5;
+    const hd = b.depth * 0.5 + 1.5;
+    expandChunkBounds(ch, b.x - hw, b.baseY ?? 0, b.z - hd, b.x + hw, b.height + 6, b.z + hd);
+  }
+
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
 
-  // --- 1. Wide Dhaka Ground Plane (covers up to Level 20 metropolis smoothly) ---
+  // --- 1. Wide Dhaka Ground Plane (always visible global backdrop) ---
   const streetTex = trackTex(createStreetTexture(maxAnisotropy));
   streetTex.repeat.set(160, 160);
   const groundMat = trackMat(
@@ -253,7 +322,7 @@ export function buildCityScene(
   const sidewalkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xa6a39d, roughness: 0.88 }));
   const medianMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b7a44, roughness: 0.85 }));
 
-  // --- 3. Multi-Lane Begum Rokeya Sarani + Elevated MRT-6 Viaduct (Pallabi -4200 to Karwan Bazar +4600) ---
+  // --- 3. Multi-Lane Begum Rokeya Sarani + Elevated MRT-6 Viaduct (Chunked per 280m Sector) ---
   const segStep = 140;
   const roadSegGeo = trackGeo(new THREE.PlaneGeometry(36, segStep + 6));
   const sidewalkGeo = trackGeo(new THREE.BoxGeometry(4.4, 0.34, segStep + 4));
@@ -273,6 +342,11 @@ export function buildCityScene(
     const segYaw = Math.atan2(x1 - x0, segStep);
     const scaleZ = segLen / segStep;
 
+    const ch = getOrCreateChunk(xMid, zMid);
+    const halfSegX = Math.abs(x1 - x0) * 0.5 + 24;
+    const halfSegZ = segStep * 0.5 + 6;
+    expandChunkBounds(ch, xMid - halfSegX, 0, zMid - halfSegZ, xMid + halfSegX, 21.5, zMid + halfSegZ);
+
     const roadMesh = new THREE.Mesh(roadSegGeo, roadMat);
     roadMesh.rotation.order = 'YXZ';
     roadMesh.rotation.y = segYaw;
@@ -280,7 +354,7 @@ export function buildCityScene(
     roadMesh.scale.set(1, scaleZ, 1);
     roadMesh.position.set(xMid, 0.04, zMid);
     roadMesh.receiveShadow = true;
-    staticGroup.add(roadMesh);
+    ch.group.add(roadMesh);
 
     const segGrp = new THREE.Group();
     segGrp.position.set(xMid, 0, zMid);
@@ -327,74 +401,89 @@ export function buildCityScene(
       segGrp.add(wire);
     }
 
-    staticGroup.add(segGrp);
+    ch.group.add(segGrp);
   }
 
-  // --- 4. Instanced Concrete Cross Sleepers + Overhead Steel Catenary Gantries ---
+  // --- 4. Chunked Instanced Concrete Cross Sleepers + Overhead Steel Catenary Gantries ---
   const sleeperZStart = -2500;
   const sleeperZEnd = 3000;
   const sleeperStep = 7.5;
-  const sleeperCount = Math.ceil((sleeperZEnd - sleeperZStart) / sleeperStep);
   const sleeperGeo = trackGeo(new THREE.BoxGeometry(9.6, 0.16, 0.65));
-  const sleeperMesh = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperCount);
-  let sIdx = 0;
-  for (let z = sleeperZStart; z < sleeperZEnd && sIdx < sleeperCount; z += sleeperStep) {
+  const sleepersByChunk = new Map<string, Array<{ x: number; z: number; yaw: number }>>();
+  for (let z = sleeperZStart; z < sleeperZEnd; z += sleeperStep) {
     const cx = getCorridorCenterX(z);
     const yaw = getCorridorTangentYaw(z);
-    dummy.position.set(cx, 14.24, z);
-    dummy.rotation.set(0, yaw, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    sleeperMesh.setMatrixAt(sIdx++, dummy.matrix);
+    const ch = getOrCreateChunk(cx, z);
+    let list = sleepersByChunk.get(ch.key);
+    if (!list) {
+      list = [];
+      sleepersByChunk.set(ch.key, list);
+    }
+    list.push({ x: cx, z, yaw });
   }
-  sleeperMesh.count = sIdx;
-  sleeperMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(sleeperMesh);
-
-  // Overhead steel catenary portal gantries (every 64m outside station roofs)
-  const gantryZList: number[] = [];
-  for (let z = -3400; z <= 3600; z += 64) {
-    const insideStation = ALL_METRO_STATIONS.some((st) => Math.abs(z - st.z) < 62);
-    if (!insideStation) gantryZList.push(z);
-  }
-  const gantryPostGeo = trackGeo(new THREE.BoxGeometry(0.32, 6.2, 0.32));
-  const gantryBeamGeo = trackGeo(new THREE.BoxGeometry(11.6, 0.34, 0.34));
-  const gantryPostMesh = new THREE.InstancedMesh(
-    gantryPostGeo,
-    catenarySteelMat,
-    Math.max(1, gantryZList.length * 2),
-  );
-  const gantryBeamMesh = new THREE.InstancedMesh(
-    gantryBeamGeo,
-    catenarySteelMat,
-    Math.max(1, gantryZList.length),
-  );
-  let gpIdx = 0;
-  gantryZList.forEach((z, idx) => {
-    const cx = getCorridorCenterX(z);
-    const yaw = getCorridorTangentYaw(z);
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-
-    // Left & right mast posts mounted on viaduct parapet
-    for (const side of [-5.55, 5.55]) {
-      dummy.position.set(cx + cosY * side, 17.5, z - sinY * side);
-      dummy.rotation.set(0, yaw, 0);
+  sleepersByChunk.forEach((list, key) => {
+    const ch = chunkMap.get(key);
+    if (!ch || list.length === 0) return;
+    const im = new THREE.InstancedMesh(sleeperGeo, sleeperMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      dummy.position.set(s.x, 14.24, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      gantryPostMesh.setMatrixAt(gpIdx++, dummy.matrix);
+      im.setMatrixAt(i, dummy.matrix);
     }
-
-    // Top crossbeam portal
-    dummy.position.set(cx, 20.55, z);
-    dummy.rotation.set(0, yaw, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    gantryBeamMesh.setMatrixAt(idx, dummy.matrix);
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    ch.group.add(im);
   });
-  gantryPostMesh.instanceMatrix.needsUpdate = true;
-  gantryBeamMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(gantryPostMesh, gantryBeamMesh);
+
+  // Overhead steel catenary portal gantries (every 64m outside station roofs, chunked)
+  const gantryPostGeo = trackGeo(new THREE.BoxGeometry(0.32, 6.2, 0.32));
+  const gantryBeamGeo = trackGeo(new THREE.BoxGeometry(11.6, 0.34, 0.34));
+  const gantriesByChunk = new Map<string, Array<{ cx: number; z: number; yaw: number }>>();
+  for (let z = -3400; z <= 3600; z += 64) {
+    const insideStation = ALL_METRO_STATIONS.some((st) => Math.abs(z - st.z) < 62);
+    if (insideStation) continue;
+    const cx = getCorridorCenterX(z);
+    const yaw = getCorridorTangentYaw(z);
+    const ch = getOrCreateChunk(cx, z);
+    let list = gantriesByChunk.get(ch.key);
+    if (!list) {
+      list = [];
+      gantriesByChunk.set(ch.key, list);
+    }
+    list.push({ cx, z, yaw });
+  }
+  gantriesByChunk.forEach((list, key) => {
+    const ch = chunkMap.get(key);
+    if (!ch || list.length === 0) return;
+    const postIm = new THREE.InstancedMesh(gantryPostGeo, catenarySteelMat, list.length * 2);
+    const beamIm = new THREE.InstancedMesh(gantryBeamGeo, catenarySteelMat, list.length);
+    let gpIdx = 0;
+    for (let idx = 0; idx < list.length; idx++) {
+      const g = list[idx];
+      const cosY = Math.cos(g.yaw);
+      const sinY = Math.sin(g.yaw);
+      for (const side of [-5.55, 5.55]) {
+        dummy.position.set(g.cx + cosY * side, 17.5, g.z - sinY * side);
+        dummy.rotation.set(0, g.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postIm.setMatrixAt(gpIdx++, dummy.matrix);
+      }
+      dummy.position.set(g.cx, 20.55, g.z);
+      dummy.rotation.set(0, g.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      beamIm.setMatrixAt(idx, dummy.matrix);
+    }
+    postIm.instanceMatrix.needsUpdate = true;
+    beamIm.instanceMatrix.needsUpdate = true;
+    postIm.computeBoundingSphere();
+    beamIm.computeBoundingSphere();
+    ch.group.add(postIm, beamIm);
+  });
 
   // --- 5. East-West Dhaka Arterial Roads & Crisp Zebra Crossings ---
   const ewRoadGeo = trackGeo(new THREE.PlaneGeometry(3600, 22));
@@ -409,15 +498,16 @@ export function buildCityScene(
     cross.position.set(0, 0.02, ez);
     staticGroup.add(cross);
 
-    // Crisp white zebra crossing across Begum Rokeya Sarani
+    // Crisp white zebra crossing across Begum Rokeya Sarani (chunked)
     const cx = getCorridorCenterX(ez);
     const yaw = getCorridorTangentYaw(ez);
+    const ch = getOrCreateChunk(cx, ez);
     const zebra = new THREE.Mesh(zebraGeo, zebraMat);
     zebra.rotation.order = 'YXZ';
     zebra.rotation.y = yaw;
     zebra.rotation.x = -Math.PI / 2;
     zebra.position.set(cx, 0.075, ez);
-    staticGroup.add(zebra);
+    ch.group.add(zebra);
   }
 
   // --- 6. Agargaon / Taltola Lake & Park Greenery (East) + Old Tejgaon Airport Runway (East) ---
@@ -434,6 +524,17 @@ export function buildCityScene(
     }),
   );
 
+  const lakeChunk = getOrCreateChunk(AGARGAON_LAKE.centerX, AGARGAON_LAKE.centerZ);
+  expandChunkBounds(
+    lakeChunk,
+    AGARGAON_LAKE.centerX - (AGARGAON_LAKE.radiusX + 60),
+    -7,
+    AGARGAON_LAKE.centerZ - (AGARGAON_LAKE.radiusZ + 60),
+    AGARGAON_LAKE.centerX + (AGARGAON_LAKE.radiusX + 60),
+    8,
+    AGARGAON_LAKE.centerZ + (AGARGAON_LAKE.radiusZ + 60),
+  );
+
   const lakePark = new THREE.Mesh(
     trackGeo(new THREE.CircleGeometry(AGARGAON_LAKE.radiusX + 55, 42)),
     parkGrassMat,
@@ -441,7 +542,7 @@ export function buildCityScene(
   lakePark.rotation.x = -Math.PI / 2;
   lakePark.scale.set(1, (AGARGAON_LAKE.radiusZ + 55) / (AGARGAON_LAKE.radiusX + 55), 1);
   lakePark.position.set(AGARGAON_LAKE.centerX, 0.03, AGARGAON_LAKE.centerZ);
-  staticGroup.add(lakePark);
+  lakeChunk.group.add(lakePark);
 
   // Submerged dark lakebed so sinking underwater looks realistic
   const lakeBed = new THREE.Mesh(
@@ -451,7 +552,7 @@ export function buildCityScene(
   lakeBed.rotation.x = -Math.PI / 2;
   lakeBed.scale.set(1, AGARGAON_LAKE.radiusZ / AGARGAON_LAKE.radiusX, 1);
   lakeBed.position.set(AGARGAON_LAKE.centerX, -6.5, AGARGAON_LAKE.centerZ);
-  staticGroup.add(lakeBed);
+  lakeChunk.group.add(lakeBed);
 
   const lakeWater = new THREE.Mesh(
     trackGeo(new THREE.CircleGeometry(AGARGAON_LAKE.radiusX, 42)),
@@ -460,9 +561,21 @@ export function buildCityScene(
   lakeWater.rotation.x = -Math.PI / 2;
   lakeWater.scale.set(1, AGARGAON_LAKE.radiusZ / AGARGAON_LAKE.radiusX, 1);
   lakeWater.position.set(AGARGAON_LAKE.centerX, 0.08, AGARGAON_LAKE.centerZ);
-  staticGroup.add(lakeWater);
+  lakeChunk.group.add(lakeWater);
 
-  // Old Tejgaon Airport Concrete Runway Strip
+  // Old Tejgaon Airport Concrete Runway Strip (chunked with full runway bounds)
+  const airfieldChunk = getOrCreateChunk(TEJGAON_RUNWAY.centerX, TEJGAON_RUNWAY.centerZ);
+  const runwayExtent = Math.max(TEJGAON_RUNWAY.width, TEJGAON_RUNWAY.length) * 0.55;
+  expandChunkBounds(
+    airfieldChunk,
+    TEJGAON_RUNWAY.centerX - runwayExtent,
+    0,
+    TEJGAON_RUNWAY.centerZ - runwayExtent,
+    TEJGAON_RUNWAY.centerX + runwayExtent,
+    18,
+    TEJGAON_RUNWAY.centerZ + runwayExtent,
+  );
+
   const airfieldGrp = new THREE.Group();
   airfieldGrp.position.set(TEJGAON_RUNWAY.centerX, 0.05, TEJGAON_RUNWAY.centerZ);
   airfieldGrp.rotation.y = TEJGAON_RUNWAY.rotationY;
@@ -491,40 +604,59 @@ export function buildCityScene(
     stripe.position.set(0, 0.08, rz);
     airfieldGrp.add(stripe);
   }
-  staticGroup.add(airfieldGrp);
+  airfieldChunk.group.add(airfieldGrp);
 
-  // --- 7. Flared-Capital Median MRT-6 Concrete Piers (InstancedMesh) ---
+  // --- 7. Flared-Capital Median MRT-6 Concrete Piers (Chunked InstancedMesh) ---
   const pierBoxes = buildings.filter((b) => b.style === 'metroPier');
   const pierColGeo = trackGeo(new THREE.CylinderGeometry(1.18, 1.45, 9.6, 8));
   const pierFlareGeo = trackGeo(new THREE.CylinderGeometry(3.2, 1.35, 2.3, 8));
   const pierCapGeo = trackGeo(new THREE.BoxGeometry(10.8, 1.2, 2.8));
 
-  const pierColMesh = new THREE.InstancedMesh(pierColGeo, concreteViaductMat, Math.max(1, pierBoxes.length));
-  const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, concreteViaductMat, Math.max(1, pierBoxes.length));
-  const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, concreteViaductMat, Math.max(1, pierBoxes.length));
+  const piersByChunk = new Map<string, BuildingBox[]>();
+  for (let i = 0; i < pierBoxes.length; i++) {
+    const p = pierBoxes[i];
+    const ch = getOrCreateChunk(p.x, p.z);
+    let list = piersByChunk.get(ch.key);
+    if (!list) {
+      list = [];
+      piersByChunk.set(ch.key, list);
+    }
+    list.push(p);
+  }
+  piersByChunk.forEach((list, key) => {
+    const ch = chunkMap.get(key);
+    if (!ch || list.length === 0) return;
+    const pierColMesh = new THREE.InstancedMesh(pierColGeo, concreteViaductMat, list.length);
+    const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, concreteViaductMat, list.length);
+    const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, concreteViaductMat, list.length);
 
-  pierBoxes.forEach((p, idx) => {
-    const yaw = getCorridorTangentYaw(p.z);
-    dummy.position.set(p.x, 4.8, p.z);
-    dummy.rotation.set(0, yaw, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    pierColMesh.setMatrixAt(idx, dummy.matrix);
+    for (let idx = 0; idx < list.length; idx++) {
+      const p = list[idx];
+      const yaw = getCorridorTangentYaw(p.z);
+      dummy.position.set(p.x, 4.8, p.z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      pierColMesh.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(p.x, 10.65, p.z);
-    dummy.scale.set(1.45, 1, 0.72);
-    dummy.updateMatrix();
-    pierFlareMesh.setMatrixAt(idx, dummy.matrix);
+      dummy.position.set(p.x, 10.65, p.z);
+      dummy.scale.set(1.45, 1, 0.72);
+      dummy.updateMatrix();
+      pierFlareMesh.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(p.x, 12.15, p.z);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    pierCapMesh.setMatrixAt(idx, dummy.matrix);
+      dummy.position.set(p.x, 12.15, p.z);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      pierCapMesh.setMatrixAt(idx, dummy.matrix);
+    }
+    pierColMesh.instanceMatrix.needsUpdate = true;
+    pierFlareMesh.instanceMatrix.needsUpdate = true;
+    pierCapMesh.instanceMatrix.needsUpdate = true;
+    pierColMesh.computeBoundingSphere();
+    pierFlareMesh.computeBoundingSphere();
+    pierCapMesh.computeBoundingSphere();
+    ch.group.add(pierColMesh, pierFlareMesh, pierCapMesh);
   });
-  pierColMesh.instanceMatrix.needsUpdate = true;
-  pierFlareMesh.instanceMatrix.needsUpdate = true;
-  pierCapMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(pierColMesh, pierFlareMesh, pierCapMesh);
 
   // --- 8. Hollow, Walkable Open Dhaka Metro Rail (MRT-6) Stations (Matching Reference 2!) ---
   // Open terracotta-brick concourse portals with `MRT-06 | Station Name` signboards, twin escalators,
@@ -795,10 +927,12 @@ export function buildCityScene(
       });
     }
 
-    staticGroup.add(stGroup);
+    const stChunk = getOrCreateChunk(st.x, st.z);
+    expandChunkBounds(stChunk, st.x - 62, 0, st.z - 62, st.x + 62, 27.5, st.z + 62);
+    stChunk.group.add(stGroup);
   }
 
-  // Batched InstancedMesh Dhaka Metro Commuters (only 3 draw calls total across all stations!)
+  // Batched Chunked InstancedMesh Dhaka Metro Commuters
   if (commuterSpots.length > 0) {
     const commHeadGeo = trackGeo(new THREE.SphereGeometry(0.18, 7, 6));
     const commTorsoGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.66, 0.28));
@@ -807,33 +941,53 @@ export function buildCityScene(
     const commShirtMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.74 }));
     const commPantsMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.84 }));
 
-    const commHeads = new THREE.InstancedMesh(commHeadGeo, commSkinMat, commuterSpots.length);
-    const commTorsos = new THREE.InstancedMesh(commTorsoGeo, commShirtMat, commuterSpots.length);
-    const commLegs = new THREE.InstancedMesh(commLegsGeo, commPantsMat, commuterSpots.length);
+    const commutersByChunk = new Map<string, typeof commuterSpots>();
+    for (let i = 0; i < commuterSpots.length; i++) {
+      const c = commuterSpots[i];
+      const ch = getOrCreateChunk(c.x, c.z);
+      let list = commutersByChunk.get(ch.key);
+      if (!list) {
+        list = [];
+        commutersByChunk.set(ch.key, list);
+      }
+      list.push(c);
+    }
 
-    commuterSpots.forEach((c, idx) => {
-      dummy.rotation.set(0, c.yaw, 0);
-      dummy.scale.set(1, 1, 1);
+    commutersByChunk.forEach((list, key) => {
+      const ch = chunkMap.get(key);
+      if (!ch || list.length === 0) return;
+      const commHeads = new THREE.InstancedMesh(commHeadGeo, commSkinMat, list.length);
+      const commTorsos = new THREE.InstancedMesh(commTorsoGeo, commShirtMat, list.length);
+      const commLegs = new THREE.InstancedMesh(commLegsGeo, commPantsMat, list.length);
 
-      dummy.position.set(c.x, c.y + 0.39, c.z);
-      dummy.updateMatrix();
-      commLegs.setMatrixAt(idx, dummy.matrix);
+      for (let idx = 0; idx < list.length; idx++) {
+        const c = list[idx];
+        dummy.rotation.set(0, c.yaw, 0);
+        dummy.scale.set(1, 1, 1);
 
-      dummy.position.set(c.x, c.y + 1.11, c.z);
-      dummy.updateMatrix();
-      commTorsos.setMatrixAt(idx, dummy.matrix);
-      colorTmp.setHex(c.shirtHex);
-      commTorsos.setColorAt(idx, colorTmp);
+        dummy.position.set(c.x, c.y + 0.39, c.z);
+        dummy.updateMatrix();
+        commLegs.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(c.x, c.y + 1.62, c.z);
-      dummy.updateMatrix();
-      commHeads.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(c.x, c.y + 1.11, c.z);
+        dummy.updateMatrix();
+        commTorsos.setMatrixAt(idx, dummy.matrix);
+        colorTmp.setHex(c.shirtHex);
+        commTorsos.setColorAt(idx, colorTmp);
+
+        dummy.position.set(c.x, c.y + 1.62, c.z);
+        dummy.updateMatrix();
+        commHeads.setMatrixAt(idx, dummy.matrix);
+      }
+      commHeads.instanceMatrix.needsUpdate = true;
+      commTorsos.instanceMatrix.needsUpdate = true;
+      if (commTorsos.instanceColor) commTorsos.instanceColor.needsUpdate = true;
+      commLegs.instanceMatrix.needsUpdate = true;
+      commHeads.computeBoundingSphere();
+      commTorsos.computeBoundingSphere();
+      commLegs.computeBoundingSphere();
+      ch.group.add(commHeads, commTorsos, commLegs);
     });
-    commHeads.instanceMatrix.needsUpdate = true;
-    commTorsos.instanceMatrix.needsUpdate = true;
-    if (commTorsos.instanceColor) commTorsos.instanceColor.needsUpdate = true;
-    commLegs.instanceMatrix.needsUpdate = true;
-    staticGroup.add(commHeads, commTorsos, commLegs);
   }
 
   // --- 9. Authentic High-Speed Autonomous 6-Coach Dhaka Metro Rail Trains (MRT-6, ZERO Z-Fighting!) ---
@@ -1321,8 +1475,13 @@ export function buildCityScene(
     cloudGroup.position.z = ((simTime * 2.8) % 900) - 450;
   };
 
-  // --- 10. Authentic Dhaka Buildings (Batched InstancedMesh — Single Source of Truth with Colliders!) ---
+  // --- 10. Authentic Dhaka Buildings (Chunked Batched InstancedMesh — Single Source of Truth with Colliders!) ---
   const facadeMaterials: THREE.MeshStandardMaterial[] = [];
+  const facadePbrRefs: Array<{
+    bumpMap: THREE.Texture;
+    roughnessMap: THREE.Texture;
+    isGlass: boolean;
+  }> = [];
   for (let i = 0; i < 6; i++) {
     const texSet = createFacadeTextureSet(i, maxAnisotropy);
     trackTex(texSet.map);
@@ -1330,6 +1489,11 @@ export function buildCityScene(
     trackTex(texSet.bumpMap);
     trackTex(texSet.roughnessMap);
     const isGlass = i === 5;
+    facadePbrRefs.push({
+      bumpMap: texSet.bumpMap,
+      roughnessMap: texSet.roughnessMap,
+      isGlass,
+    });
     facadeMaterials.push(
       trackMat(
         new THREE.MeshStandardMaterial({
@@ -1361,7 +1525,6 @@ export function buildCityScene(
   const createTiledBoxGeo = (vRepeat: number): THREE.BoxGeometry => {
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const uv = geo.attributes.uv as THREE.BufferAttribute;
-    // BoxGeometry faces: 0:+X, 1:-X, 2:+Y(roof), 3:-Y(base), 4:+Z, 5:-Z (4 vertices each)
     for (const faceIdx of [0, 1, 4, 5]) {
       const base = faceIdx * 4;
       for (let k = 0; k < 4; k++) {
@@ -1385,24 +1548,52 @@ export function buildCityScene(
     (b) => b.style !== 'metroStation' && b.style !== 'metroPier',
   );
 
-  // Bucket every single solid building by (paletteIndex 0..5, heightTier 0..3) for ultra-fast InstancedMesh rendering
-  const buildingBuckets: BuildingBox[][][] = Array.from({ length: 6 }, () =>
-    Array.from({ length: 4 }, () => []),
-  );
+  // Per-chunk architectural instance collectors
+  interface ChunkPropAccumulator {
+    buildingBuckets: BuildingBox[][][];
+    curbs: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
+    ledges: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
+    blackTanks: Array<{ x: number; y: number; z: number; s: number }>;
+    blueTanks: Array<{ x: number; y: number; z: number; s: number }>;
+    stairHouses: Array<{ x: number; y: number; z: number; w: number; h: number; d: number }>;
+    acUnits: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
+    antennas: Array<{ x: number; y: number; z: number; h: number }>;
+    trees: Array<{ x: number; z: number; scale: number; rot: number; canopyScaleY: number; canopyScaleXZ: number; canopyY: number }>;
+    lamps: Array<{ x: number; z: number; side: number }>;
+    stalls: Array<{ x: number; z: number; cartRot: number; umbRot: number; colorHex: number }>;
+  }
 
-  const blackTanks: Array<{ x: number; y: number; z: number; s: number }> = [];
-  const blueTanks: Array<{ x: number; y: number; z: number; s: number }> = [];
-  const stairHouses: Array<{ x: number; y: number; z: number; w: number; h: number; d: number }> = [];
-  const acUnits: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
-  const antennas: Array<{ x: number; y: number; z: number; h: number }> = [];
-  const curbTransforms: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
-  const ledgeTransforms: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
+  const chunkProps = new Map<string, ChunkPropAccumulator>();
+  const getChunkPropAcc = (key: string): ChunkPropAccumulator => {
+    let acc = chunkProps.get(key);
+    if (!acc) {
+      acc = {
+        buildingBuckets: Array.from({ length: 6 }, () =>
+          Array.from({ length: 4 }, () => []),
+        ),
+        curbs: [],
+        ledges: [],
+        blackTanks: [],
+        blueTanks: [],
+        stairHouses: [],
+        acUnits: [],
+        antennas: [],
+        trees: [],
+        lamps: [],
+        stalls: [],
+      };
+      chunkProps.set(key, acc);
+    }
+    return acc;
+  };
 
   for (let i = 0; i < regularBuildings.length; i++) {
     const b = regularBuildings[i];
+    const ch = getOrCreateChunk(b.x, b.z);
+    const acc = getChunkPropAcc(ch.key);
     const matIdx = b.style === 'glassTower' ? 5 : b.paletteIndex % 5;
     const tierIdx = b.height < 85 ? 0 : b.height < 135 ? 1 : b.height < 190 ? 2 : 3;
-    buildingBuckets[matIdx][tierIdx].push(b);
+    acc.buildingBuckets[matIdx][tierIdx].push(b);
 
     // True HOLLOW perimeter rooftop parapet walls (4 thin outer edge walls, leaving interior roof
     // deck 100% open & flat at exact y = b.height — zero boot clipping!)
@@ -1411,17 +1602,15 @@ export function buildCityScene(
     const curbY = b.height + curbH * 0.5;
     const halfW = b.width * 0.5 - curbThick * 0.5;
     const halfD = b.depth * 0.5 - curbThick * 0.5;
-    curbTransforms.push(
+    acc.curbs.push(
       { x: b.x, y: curbY, z: b.z - halfD, sx: b.width, sy: curbH, sz: curbThick },
       { x: b.x, y: curbY, z: b.z + halfD, sx: b.width, sy: curbH, sz: curbThick },
       { x: b.x - halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
       { x: b.x + halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
     );
 
-    // Subtle architectural floor-band ledges / cornice bands on medium & tall buildings
     if (b.height >= 70) {
-      // Upper roof-line cornice collar
-      ledgeTransforms.push({
+      acc.ledges.push({
         x: b.x,
         y: b.height - 0.5,
         z: b.z,
@@ -1431,9 +1620,8 @@ export function buildCityScene(
       });
     }
     if (b.height >= 125) {
-      // Mid-tower mechanical floor belt course
       const midY = Math.round(b.height * (0.48 + (i % 3) * 0.06));
-      ledgeTransforms.push({
+      acc.ledges.push({
         x: b.x,
         y: midY,
         z: b.z,
@@ -1447,14 +1635,14 @@ export function buildCityScene(
       const tx = b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.26);
       const tz = b.z + (i % 3 === 0 ? 1 : -1) * (b.depth * 0.24);
       if (i % 3 === 0) {
-        blueTanks.push({ x: tx, y: b.height + 1.1, z: tz, s: 1.0 + (i % 2) * 0.25 });
+        acc.blueTanks.push({ x: tx, y: b.height + 1.1, z: tz, s: 1.0 + (i % 2) * 0.25 });
       } else {
-        blackTanks.push({ x: tx, y: b.height + 1.1, z: tz, s: 1.0 + (i % 3) * 0.18 });
+        acc.blackTanks.push({ x: tx, y: b.height + 1.1, z: tz, s: 1.0 + (i % 3) * 0.18 });
       }
     }
 
     if (b.hasRoofHouse) {
-      stairHouses.push({
+      acc.stairHouses.push({
         x: b.x - (i % 2 === 0 ? 1 : -1) * (b.width * 0.2),
         y: b.height + 1.65,
         z: b.z,
@@ -1464,11 +1652,10 @@ export function buildCityScene(
       });
     }
 
-    // Rooftop AC chiller / HVAC units on commercial & tall buildings (skip spawn overlook rooftop!)
     if (b.id !== 'shewrapara-spawn-plaza' && (b.style !== 'residential' || i % 3 === 0)) {
       const ax = b.x + (i % 2 === 0 ? -1 : 1) * (b.width * 0.22);
       const az = b.z + (i % 2 === 0 ? 1 : -1) * (b.depth * 0.22);
-      acUnits.push({
+      acc.acUnits.push({
         x: ax,
         y: b.height + 0.65,
         z: az,
@@ -1478,14 +1665,15 @@ export function buildCityScene(
       });
     }
 
-    // Slim rooftop telecom antennas / lightning spires on tall towers
     if (b.id !== 'shewrapara-spawn-plaza' && b.height >= 145 && i % 3 === 0) {
-      antennas.push({
+      const antH = 7 + (i % 4) * 3.5;
+      acc.antennas.push({
         x: b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.18),
         y: b.height,
         z: b.z - (i % 2 === 0 ? 1 : -1) * (b.depth * 0.18),
-        h: 7 + (i % 4) * 3.5,
+        h: antH,
       });
+      expandChunkBounds(ch, b.x - 1, b.height, b.z - 1, b.x + 1, b.height + antH + 1, b.z + 1);
     }
 
     if (b.hasShopfront) {
@@ -1499,162 +1687,14 @@ export function buildCityScene(
         b.z,
       );
       sign.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
-      staticGroup.add(sign);
+      ch.group.add(sign);
     }
   }
 
-  // Render every solid building via batched InstancedMesh (<= 24 draw calls for 1,000+ buildings!)
-  // Subtle per-building tonal variation keeps adjacent facades natural and non-repetitive.
-  const toneRand = seeded(48271);
-  for (let mIdx = 0; mIdx < 6; mIdx++) {
-    const wallMat = facadeMaterials[mIdx];
-    const matArray = [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat];
-    for (let tIdx = 0; tIdx < 4; tIdx++) {
-      const list = buildingBuckets[mIdx][tIdx];
-      if (list.length === 0) continue;
-
-      const im = new THREE.InstancedMesh(tierGeos[tIdx], matArray, list.length);
-      im.castShadow = true;
-      im.receiveShadow = true;
-
-      for (let i = 0; i < list.length; i++) {
-        const b = list[i];
-        // Exact roof deck top sits at precisely y = b.height (matches AABB collider 1:1!)
-        dummy.position.set(b.x, b.height * 0.5, b.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(b.width, b.height, b.depth);
-        dummy.updateMatrix();
-        im.setMatrixAt(i, dummy.matrix);
-
-        // Subtle organic plaster/concrete tone shift (0.90..1.05) per building
-        const lum = 0.91 + toneRand() * 0.13;
-        const warmth = (toneRand() - 0.5) * 0.04;
-        colorTmp.setRGB(
-          Math.min(1.06, lum + warmth),
-          lum,
-          Math.min(1.06, lum - warmth * 0.8),
-        );
-        im.setColorAt(i, colorTmp);
-      }
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      staticGroup.add(im);
-    }
-  }
-
-  // Batched Rooftop Hollow Perimeter Parapet Walls (single InstancedMesh draw call!)
-  if (curbTransforms.length > 0) {
-    const curbIm = new THREE.InstancedMesh(unitBoxGeo, curbMat, curbTransforms.length);
-    curbIm.receiveShadow = true;
-    for (let i = 0; i < curbTransforms.length; i++) {
-      const c = curbTransforms[i];
-      dummy.position.set(c.x, c.y, c.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(c.sx, c.sy, c.sz);
-      dummy.updateMatrix();
-      curbIm.setMatrixAt(i, dummy.matrix);
-    }
-    curbIm.instanceMatrix.needsUpdate = true;
-    staticGroup.add(curbIm);
-  }
-
-  // Batched Architectural Floor-Band Cornice Ledges
-  if (ledgeTransforms.length > 0) {
-    const ledgeIm = new THREE.InstancedMesh(unitBoxGeo, ledgeMat, ledgeTransforms.length);
-    for (let i = 0; i < ledgeTransforms.length; i++) {
-      const l = ledgeTransforms[i];
-      dummy.position.set(l.x, l.y, l.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(l.sx, l.sy, l.sz);
-      dummy.updateMatrix();
-      ledgeIm.setMatrixAt(i, dummy.matrix);
-    }
-    ledgeIm.instanceMatrix.needsUpdate = true;
-    staticGroup.add(ledgeIm);
-  }
-
-  // Batched Rooftop Water Tanks, Stair/Elevator Penthouse Shafts, AC Units & Telecom Antennas
-  const tankGeo = trackGeo(new THREE.CylinderGeometry(1.05, 1.1, 2.2, 10));
-  const blackTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.62, metalness: 0.08 }));
-  const blueTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x235e96, roughness: 0.58, metalness: 0.08 }));
-  const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32 }));
-  const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72 }));
-
-  if (blackTanks.length > 0) {
-    const im = new THREE.InstancedMesh(tankGeo, blackTankMat, blackTanks.length);
-    blackTanks.forEach((t, idx) => {
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(t.s, t.s, t.s);
-      dummy.updateMatrix();
-      im.setMatrixAt(idx, dummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    staticGroup.add(im);
-  }
-  if (blueTanks.length > 0) {
-    const im = new THREE.InstancedMesh(tankGeo, blueTankMat, blueTanks.length);
-    blueTanks.forEach((t, idx) => {
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(t.s, t.s, t.s);
-      dummy.updateMatrix();
-      im.setMatrixAt(idx, dummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    staticGroup.add(im);
-  }
-  if (stairHouses.length > 0) {
-    const shMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xbdb5aa, roughness: 0.88, metalness: 0.03 }));
-    const im = new THREE.InstancedMesh(unitBoxGeo, shMat, stairHouses.length);
-    stairHouses.forEach((s, idx) => {
-      dummy.position.set(s.x, s.y, s.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(s.w, s.h, s.d);
-      dummy.updateMatrix();
-      im.setMatrixAt(idx, dummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    staticGroup.add(im);
-  }
-  if (acUnits.length > 0) {
-    const im = new THREE.InstancedMesh(unitBoxGeo, acUnitMat, acUnits.length);
-    acUnits.forEach((a, idx) => {
-      dummy.position.set(a.x, a.y, a.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(a.sx, a.sy, a.sz);
-      dummy.updateMatrix();
-      im.setMatrixAt(idx, dummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    staticGroup.add(im);
-  }
-  if (antennas.length > 0) {
-    const antennaGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.22, 1, 6));
-    const im = new THREE.InstancedMesh(antennaGeo, antennaMat, antennas.length);
-    antennas.forEach((a, idx) => {
-      dummy.position.set(a.x, a.y + a.h * 0.5, a.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, a.h, 1);
-      dummy.updateMatrix();
-      im.setMatrixAt(idx, dummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    staticGroup.add(im);
-  }
-
-  // --- 11. Lush Low-Poly Dhaka Street & Park Trees + Streetlamps (InstancedMesh) ---
-  const treeCount = 340;
-  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.42, 4.2, 6));
-  const canopyGeo = trackGeo(new THREE.DodecahedronGeometry(3.4, 1));
-  const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x573e2e, roughness: 0.92 }));
-  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8540, roughness: 0.82 }));
-  const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
-
+  // --- 11. Collect Lush Dhaka Street & Park Trees, Streetlamps & Sidewalk Stalls per Chunk ---
   const rand = seeded(903755);
+  const treeCount = 340;
   let tIdx = 0;
-  // Trees lining Begum Rokeya Sarani sidewalks
   for (let z = -2300; z <= 2850 && tIdx < treeCount - 60; z += 44) {
     const nearStation = detailedStations.some((st) => Math.abs(z - st.z) < 65);
     if (nearStation) continue;
@@ -1663,85 +1703,55 @@ export function buildCityScene(
       const tx = cx + side * (21.0 + rand() * 1.4);
       const tz = z + (rand() - 0.5) * 8;
       const scale = 0.85 + rand() * 0.55;
-      dummy.position.set(tx, 2.1 * scale, tz);
-      dummy.rotation.set(0, rand() * Math.PI, 0);
-      dummy.scale.set(scale, scale, scale);
-      dummy.updateMatrix();
-      trunkMesh.setMatrixAt(tIdx, dummy.matrix);
-
-      dummy.position.set(tx, 5.4 * scale, tz);
-      dummy.scale.set(scale * 1.18, scale * 0.92, scale * 1.18);
-      dummy.updateMatrix();
-      canopyMesh.setMatrixAt(tIdx, dummy.matrix);
+      const rot = rand() * Math.PI;
+      const ch = getOrCreateChunk(tx, tz);
+      expandChunkBounds(ch, tx - 5, 0, tz - 5, tx + 5, 10 * scale, tz + 5);
+      getChunkPropAcc(ch.key).trees.push({
+        x: tx,
+        z: tz,
+        scale,
+        rot,
+        canopyScaleXZ: scale * 1.18,
+        canopyScaleY: scale * 0.92,
+        canopyY: 5.4 * scale,
+      });
       tIdx++;
     }
   }
-  // Trees around Agargaon / Taltola Lake Park
   for (let i = 0; i < 48 && tIdx < treeCount; i++) {
     const ang = (i / 48) * Math.PI * 2;
     const tx = AGARGAON_LAKE.centerX + Math.cos(ang) * (AGARGAON_LAKE.radiusX + 26 + rand() * 22);
     const tz = AGARGAON_LAKE.centerZ + Math.sin(ang) * (AGARGAON_LAKE.radiusZ + 26 + rand() * 22);
     const scale = 1.0 + rand() * 0.65;
-    dummy.position.set(tx, 2.1 * scale, tz);
-    dummy.rotation.set(0, rand() * Math.PI, 0);
-    dummy.scale.set(scale, scale, scale);
-    dummy.updateMatrix();
-    trunkMesh.setMatrixAt(tIdx, dummy.matrix);
-
-    dummy.position.set(tx, 5.6 * scale, tz);
-    dummy.scale.set(scale * 1.25, scale * 0.95, scale * 1.25);
-    dummy.updateMatrix();
-    canopyMesh.setMatrixAt(tIdx, dummy.matrix);
+    const rot = rand() * Math.PI;
+    const ch = getOrCreateChunk(tx, tz);
+    expandChunkBounds(ch, tx - 6, 0, tz - 6, tx + 6, 11 * scale, tz + 6);
+    getChunkPropAcc(ch.key).trees.push({
+      x: tx,
+      z: tz,
+      scale,
+      rot,
+      canopyScaleXZ: scale * 1.25,
+      canopyScaleY: scale * 0.95,
+      canopyY: 5.6 * scale,
+    });
     tIdx++;
   }
-  trunkMesh.count = tIdx;
-  canopyMesh.count = tIdx;
-  trunkMesh.instanceMatrix.needsUpdate = true;
-  canopyMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(trunkMesh, canopyMesh);
 
-  // Streetlamps along Begum Rokeya Sarani
   const lampCount = 190;
-  const poleGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.2, 9.5, 6));
-  const bulbGeo = trackGeo(new THREE.SphereGeometry(0.55, 8, 6));
-  const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x464e59, roughness: 0.5, metalness: 0.6 }));
-  const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0c4 }));
-  const poleMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampCount);
-  const bulbMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampCount);
-
   let lIdx = 0;
   for (let z = -2300; z <= 2850 && lIdx < lampCount - 2; z += 56) {
     const cx = getCorridorCenterX(z);
     for (const side of [-1, 1]) {
       const lx = cx + side * 18.6;
-      dummy.position.set(lx, 4.75, z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      poleMesh.setMatrixAt(lIdx, dummy.matrix);
-
-      dummy.position.set(lx - side * 1.2, 9.4, z);
-      dummy.updateMatrix();
-      bulbMesh.setMatrixAt(lIdx, dummy.matrix);
+      const ch = getOrCreateChunk(lx, z);
+      getChunkPropAcc(ch.key).lamps.push({ x: lx, z, side });
       lIdx++;
     }
   }
-  poleMesh.count = lIdx;
-  bulbMesh.count = lIdx;
-  poleMesh.instanceMatrix.needsUpdate = true;
-  bulbMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(poleMesh, bulbMesh);
 
-  // Colorful Dhaka Sidewalk Street Stalls & Umbrellas (InstancedMesh, matching Reference Images 6 & 7!)
   const stallCount = 80;
-  const umbrellaGeo = trackGeo(new THREE.ConeGeometry(1.75, 0.85, 8));
-  const stallCartGeo = trackGeo(new THREE.BoxGeometry(1.4, 1.05, 2.0));
-  const umbrellaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
-  const stallCartMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c4b3c, roughness: 0.88 }));
-  const umbrellaMesh = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, stallCount);
-  const stallCartMesh = new THREE.InstancedMesh(stallCartGeo, stallCartMat, stallCount);
   const umbrellaColors = [0x9333ea, 0x2563eb, 0x16a34a, 0xdc2626, 0xea580c, 0x0ea5e9];
-
   let uIdx = 0;
   for (let z = -1900; z <= 2200 && uIdx < stallCount; z += 92) {
     const nearStation = detailedStations.some((st) => Math.abs(z - st.z) < 62);
@@ -1750,28 +1760,270 @@ export function buildCityScene(
     const side = uIdx % 2 === 0 ? -1 : 1;
     const sx = cx + side * 20.6;
     const sz = z + (rand() - 0.5) * 14;
-    dummy.position.set(sx, 0.72, sz);
-    dummy.rotation.set(0, rand() * 0.4, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    stallCartMesh.setMatrixAt(uIdx, dummy.matrix);
-
-    dummy.position.set(sx, 2.65, sz);
-    dummy.rotation.set(0, rand() * Math.PI, 0);
-    dummy.updateMatrix();
-    umbrellaMesh.setMatrixAt(uIdx, dummy.matrix);
-    colorTmp.setHex(umbrellaColors[uIdx % umbrellaColors.length]);
-    umbrellaMesh.setColorAt(uIdx, colorTmp);
+    const ch = getOrCreateChunk(sx, sz);
+    getChunkPropAcc(ch.key).stalls.push({
+      x: sx,
+      z: sz,
+      cartRot: rand() * 0.4,
+      umbRot: rand() * Math.PI,
+      colorHex: umbrellaColors[uIdx % umbrellaColors.length],
+    });
     uIdx++;
   }
-  umbrellaMesh.count = uIdx;
-  stallCartMesh.count = uIdx;
-  umbrellaMesh.instanceMatrix.needsUpdate = true;
-  if (umbrellaMesh.instanceColor) umbrellaMesh.instanceColor.needsUpdate = true;
-  stallCartMesh.instanceMatrix.needsUpdate = true;
-  staticGroup.add(umbrellaMesh, stallCartMesh);
 
-  // Crisp Bengali/English Dhaka Billboards along Begum Rokeya Sarani (ANWAR CEMENT, Domino's Pizza, bKash, Bashundhara, Dhaka Furniture)
+  // Shared geometries & materials for chunked rooftop props, trees, lamps, stalls
+  const tankGeo = trackGeo(new THREE.CylinderGeometry(1.05, 1.1, 2.2, 10));
+  const blackTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.62, metalness: 0.08 }));
+  const blueTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x235e96, roughness: 0.58, metalness: 0.08 }));
+  const stairHouseMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xbdb5aa, roughness: 0.88, metalness: 0.03 }));
+  const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32 }));
+  const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72 }));
+  const antennaGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.22, 1, 6));
+  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.42, 4.2, 6));
+  const canopyGeo = trackGeo(new THREE.DodecahedronGeometry(3.4, 1));
+  const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x573e2e, roughness: 0.92 }));
+  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8540, roughness: 0.82 }));
+  const poleGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.2, 9.5, 6));
+  const bulbGeo = trackGeo(new THREE.SphereGeometry(0.55, 8, 6));
+  const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x464e59, roughness: 0.5, metalness: 0.6 }));
+  const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0c4 }));
+  const umbrellaGeo = trackGeo(new THREE.ConeGeometry(1.75, 0.85, 8));
+  const stallCartGeo = trackGeo(new THREE.BoxGeometry(1.4, 1.05, 2.0));
+  const umbrellaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
+  const stallCartMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c4b3c, roughness: 0.88 }));
+
+  // Shared 6-face material arrays per facade palette
+  const facadeMatArrays = facadeMaterials.map((wallMat) => [
+    wallMat,
+    wallMat,
+    roofMat,
+    roofMat,
+    wallMat,
+    wallMat,
+  ]);
+
+  // Build chunk-local InstancedMeshes for every populated 280m sector
+  const toneRand = seeded(48271);
+  chunkProps.forEach((acc, key) => {
+    const ch = chunkMap.get(key);
+    if (!ch) return;
+
+    // 1. Buildings per (material, heightTier)
+    for (let mIdx = 0; mIdx < 6; mIdx++) {
+      const matArray = facadeMatArrays[mIdx];
+      for (let tIdxB = 0; tIdxB < 4; tIdxB++) {
+        const list = acc.buildingBuckets[mIdx][tIdxB];
+        if (list.length === 0) continue;
+
+        const im = new THREE.InstancedMesh(tierGeos[tIdxB], matArray, list.length);
+        im.castShadow = true;
+        im.receiveShadow = true;
+
+        for (let i = 0; i < list.length; i++) {
+          const b = list[i];
+          dummy.position.set(b.x, b.height * 0.5, b.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(b.width, b.height, b.depth);
+          dummy.updateMatrix();
+          im.setMatrixAt(i, dummy.matrix);
+
+          const lum = 0.91 + toneRand() * 0.13;
+          const warmth = (toneRand() - 0.5) * 0.04;
+          colorTmp.setRGB(
+            Math.min(1.06, lum + warmth),
+            lum,
+            Math.min(1.06, lum - warmth * 0.8),
+          );
+          im.setColorAt(i, colorTmp);
+        }
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        ch.group.add(im);
+      }
+    }
+
+    // 2. Rooftop Hollow Perimeter Parapet Walls
+    if (acc.curbs.length > 0) {
+      const curbIm = new THREE.InstancedMesh(unitBoxGeo, curbMat, acc.curbs.length);
+      curbIm.receiveShadow = true;
+      for (let i = 0; i < acc.curbs.length; i++) {
+        const c = acc.curbs[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(c.sx, c.sy, c.sz);
+        dummy.updateMatrix();
+        curbIm.setMatrixAt(i, dummy.matrix);
+      }
+      curbIm.instanceMatrix.needsUpdate = true;
+      curbIm.computeBoundingSphere();
+      ch.group.add(curbIm);
+    }
+
+    // 3. Architectural Cornice Ledges
+    if (acc.ledges.length > 0) {
+      const ledgeIm = new THREE.InstancedMesh(unitBoxGeo, ledgeMat, acc.ledges.length);
+      for (let i = 0; i < acc.ledges.length; i++) {
+        const l = acc.ledges[i];
+        dummy.position.set(l.x, l.y, l.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(l.sx, l.sy, l.sz);
+        dummy.updateMatrix();
+        ledgeIm.setMatrixAt(i, dummy.matrix);
+      }
+      ledgeIm.instanceMatrix.needsUpdate = true;
+      ledgeIm.computeBoundingSphere();
+      ch.group.add(ledgeIm);
+    }
+
+    // 4. Rooftop Water Tanks, Stairhouses, AC Units & Antennas
+    if (acc.blackTanks.length > 0) {
+      const im = new THREE.InstancedMesh(tankGeo, blackTankMat, acc.blackTanks.length);
+      for (let idx = 0; idx < acc.blackTanks.length; idx++) {
+        const t = acc.blackTanks[idx];
+        dummy.position.set(t.x, t.y, t.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(t.s, t.s, t.s);
+        dummy.updateMatrix();
+        im.setMatrixAt(idx, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      ch.group.add(im);
+    }
+    if (acc.blueTanks.length > 0) {
+      const im = new THREE.InstancedMesh(tankGeo, blueTankMat, acc.blueTanks.length);
+      for (let idx = 0; idx < acc.blueTanks.length; idx++) {
+        const t = acc.blueTanks[idx];
+        dummy.position.set(t.x, t.y, t.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(t.s, t.s, t.s);
+        dummy.updateMatrix();
+        im.setMatrixAt(idx, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      ch.group.add(im);
+    }
+    if (acc.stairHouses.length > 0) {
+      const im = new THREE.InstancedMesh(unitBoxGeo, stairHouseMat, acc.stairHouses.length);
+      for (let idx = 0; idx < acc.stairHouses.length; idx++) {
+        const s = acc.stairHouses[idx];
+        dummy.position.set(s.x, s.y, s.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(s.w, s.h, s.d);
+        dummy.updateMatrix();
+        im.setMatrixAt(idx, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      ch.group.add(im);
+    }
+    if (acc.acUnits.length > 0) {
+      const im = new THREE.InstancedMesh(unitBoxGeo, acUnitMat, acc.acUnits.length);
+      for (let idx = 0; idx < acc.acUnits.length; idx++) {
+        const a = acc.acUnits[idx];
+        dummy.position.set(a.x, a.y, a.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(a.sx, a.sy, a.sz);
+        dummy.updateMatrix();
+        im.setMatrixAt(idx, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      ch.group.add(im);
+    }
+    if (acc.antennas.length > 0) {
+      const im = new THREE.InstancedMesh(antennaGeo, antennaMat, acc.antennas.length);
+      for (let idx = 0; idx < acc.antennas.length; idx++) {
+        const a = acc.antennas[idx];
+        dummy.position.set(a.x, a.y + a.h * 0.5, a.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, a.h, 1);
+        dummy.updateMatrix();
+        im.setMatrixAt(idx, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      ch.group.add(im);
+    }
+
+    // 5. Trees
+    if (acc.trees.length > 0) {
+      const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, acc.trees.length);
+      const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, acc.trees.length);
+      for (let idx = 0; idx < acc.trees.length; idx++) {
+        const tr = acc.trees[idx];
+        dummy.position.set(tr.x, 2.1 * tr.scale, tr.z);
+        dummy.rotation.set(0, tr.rot, 0);
+        dummy.scale.set(tr.scale, tr.scale, tr.scale);
+        dummy.updateMatrix();
+        trunkMesh.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(tr.x, tr.canopyY, tr.z);
+        dummy.scale.set(tr.canopyScaleXZ, tr.canopyScaleY, tr.canopyScaleXZ);
+        dummy.updateMatrix();
+        canopyMesh.setMatrixAt(idx, dummy.matrix);
+      }
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      canopyMesh.instanceMatrix.needsUpdate = true;
+      trunkMesh.computeBoundingSphere();
+      canopyMesh.computeBoundingSphere();
+      ch.group.add(trunkMesh, canopyMesh);
+    }
+
+    // 6. Streetlamps
+    if (acc.lamps.length > 0) {
+      const poleMesh = new THREE.InstancedMesh(poleGeo, poleMat, acc.lamps.length);
+      const bulbMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, acc.lamps.length);
+      for (let idx = 0; idx < acc.lamps.length; idx++) {
+        const lp = acc.lamps[idx];
+        dummy.position.set(lp.x, 4.75, lp.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleMesh.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(lp.x - lp.side * 1.2, 9.4, lp.z);
+        dummy.updateMatrix();
+        bulbMesh.setMatrixAt(idx, dummy.matrix);
+      }
+      poleMesh.instanceMatrix.needsUpdate = true;
+      bulbMesh.instanceMatrix.needsUpdate = true;
+      poleMesh.computeBoundingSphere();
+      bulbMesh.computeBoundingSphere();
+      ch.group.add(poleMesh, bulbMesh);
+    }
+
+    // 7. Sidewalk Street Stalls & Umbrellas
+    if (acc.stalls.length > 0) {
+      const umbrellaMesh = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, acc.stalls.length);
+      const stallCartMesh = new THREE.InstancedMesh(stallCartGeo, stallCartMat, acc.stalls.length);
+      for (let idx = 0; idx < acc.stalls.length; idx++) {
+        const st = acc.stalls[idx];
+        dummy.position.set(st.x, 0.72, st.z);
+        dummy.rotation.set(0, st.cartRot, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        stallCartMesh.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(st.x, 2.65, st.z);
+        dummy.rotation.set(0, st.umbRot, 0);
+        dummy.updateMatrix();
+        umbrellaMesh.setMatrixAt(idx, dummy.matrix);
+        colorTmp.setHex(st.colorHex);
+        umbrellaMesh.setColorAt(idx, colorTmp);
+      }
+      umbrellaMesh.instanceMatrix.needsUpdate = true;
+      if (umbrellaMesh.instanceColor) umbrellaMesh.instanceColor.needsUpdate = true;
+      stallCartMesh.instanceMatrix.needsUpdate = true;
+      umbrellaMesh.computeBoundingSphere();
+      stallCartMesh.computeBoundingSphere();
+      ch.group.add(umbrellaMesh, stallCartMesh);
+    }
+  });
+
+  // Crisp Bengali/English Dhaka Billboards along Begum Rokeya Sarani (chunked)
   const billboardGeo = trackGeo(new THREE.PlaneGeometry(18, 6.8));
   const billboardMats: THREE.MeshBasicMaterial[] = [];
   for (let bi = 0; bi < 5; bi++) {
@@ -1783,6 +2035,7 @@ export function buildCityScene(
     const b = avenueBuildings[i];
     const corridorX = getCorridorCenterX(b.z);
     const faceEast = b.x < corridorX;
+    const ch = getOrCreateChunk(b.x, b.z);
     const bb = new THREE.Mesh(billboardGeo, billboardMats[(i / 2) % billboardMats.length]);
     bb.position.set(
       b.x + (faceEast ? b.width * 0.5 + 0.35 : -b.width * 0.5 - 0.35),
@@ -1790,8 +2043,33 @@ export function buildCityScene(
       b.z,
     );
     bb.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
-    staticGroup.add(bb);
+    ch.group.add(bb);
   }
+
+  // Finalize SpatialChunk list with 15%-expanded frustum culling AABBs & frozen static matrices
+  const spatialChunks: SpatialChunk[] = [];
+  chunkMap.forEach((rec) => {
+    if (rec.bounds.isEmpty()) {
+      rec.bounds.set(
+        new THREE.Vector3(rec.centerX - 140, 0, rec.centerZ - 140),
+        new THREE.Vector3(rec.centerX + 140, 20, rec.centerZ + 140),
+      );
+    }
+    const cullBounds = expandBoundingBox(rec.bounds);
+    freezeStatic(rec.group);
+    group.add(rec.group);
+    spatialChunks.push({
+      key: rec.key,
+      gx: rec.gx,
+      gz: rec.gz,
+      centerX: rec.centerX,
+      centerZ: rec.centerZ,
+      bounds: rec.bounds,
+      cullBounds,
+      group: rec.group,
+      buildings: rec.buildings,
+    });
+  });
 
   // --- 12. Atmospheric Distant Horizon Silhouettes STRICTLY OUTSIDE Active Playable Boundary ---
   // Scaled dynamically with unlockedRadiusM so fog-tinted horizon silhouettes NEVER enter the playable circle!
@@ -1810,7 +2088,6 @@ export function buildCityScene(
   let shIdx = 0;
   for (let i = 0; i < shadowMax; i++) {
     const angle = (i / shadowMax) * Math.PI * 2 + (rand() - 0.5) * 0.04;
-    // Normalized around DHAKA_LEVEL0_RADIUS_M so scaling shadowGroup keeps all silhouettes outside boundary!
     const rad = DHAKA_LEVEL0_RADIUS_M + 260 + rand() * 2200;
     const x = Math.cos(angle) * rad;
     const z = Math.sin(angle) * rad;
@@ -1877,11 +2154,13 @@ export function buildCityScene(
   boundaryWall.scale.set(DHAKA_LEVEL0_RADIUS_M, 1, DHAKA_LEVEL0_RADIUS_M);
   group.add(boundaryWall);
 
-  // Freeze all static world matrices once for 60 FPS CPU performance
+  // Freeze global static backdrop matrices once for 60 FPS CPU performance
   freezeStatic(staticGroup);
 
   // Initial train placement
   updateMetroTrains(0.016, 0);
+
+  let currentPbrEnabled = true;
 
   const setBoundaryIntensity = (alpha: number, simTime: number): void => {
     const clamped = Math.max(0, Math.min(1, alpha));
@@ -1909,8 +2188,26 @@ export function buildCityScene(
     shadowMat.color.set(preset.fogColor);
   };
 
+  const applyGraphicsConfig = (cfg: GraphicsQualityConfig): void => {
+    if (cfg.enablePBRMaps !== currentPbrEnabled) {
+      currentPbrEnabled = cfg.enablePBRMaps;
+      for (let i = 0; i < facadeMaterials.length; i++) {
+        const mat = facadeMaterials[i];
+        const ref = facadePbrRefs[i];
+        mat.bumpMap = cfg.enablePBRMaps ? ref.bumpMap : null;
+        mat.roughnessMap = cfg.enablePBRMaps ? ref.roughnessMap : null;
+        mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.36 : 0.86;
+        mat.needsUpdate = true;
+      }
+    }
+    // Planar water reflection sheen scales with preset without breaking underwater visibility
+    lakeWaterMat.roughness = cfg.enablePlanarReflections ? 0.16 : 0.34;
+    lakeWaterMat.metalness = cfg.enablePlanarReflections ? 0.38 : 0.12;
+  };
+
   return {
     group,
+    chunks: spatialChunks,
     updateMetroTrains,
     getTrainWorldPositions: () => trainSamples,
     getTrainColliders: () => trainColliders,
@@ -1919,6 +2216,7 @@ export function buildCityScene(
     setBoundaryIntensity,
     setUnlockedRadius,
     applyLightingMood,
+    applyGraphicsConfig,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

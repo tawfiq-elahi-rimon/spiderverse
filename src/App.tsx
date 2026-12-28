@@ -17,6 +17,7 @@ import {
   loadBestTimes,
   SKY_PRESET_ORDER,
 } from './game/courses';
+import { loadGraphicsQuality } from './game/graphicsConfig';
 import {
   getAbilityStats,
   getAvailableSkillPoints,
@@ -124,6 +125,12 @@ function createInitialHud(): HudSnapshot {
     defeatedBossIds: prog.defeatedBossIds,
     webBlastCooldownNorm: 0,
     combatComboCount: 0,
+    gauntletStage: 1,
+    gauntletCycle: 1,
+    isFinalAllTenWave: false,
+    remainingBossesInEncounter: 0,
+    totalBossesInEncounter: 0,
+    nextBossSpawnSec: 14,
   };
 }
 
@@ -135,7 +142,9 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const [courseId, setCourseId] = useState<CourseId>('freeroam');
   const [skyPresetId, setSkyPresetId] = useState<SkyPresetId>('day');
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('high');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() =>
+    loadGraphicsQuality(),
+  );
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
   const [playerProgress, setPlayerProgress] = useState<PlayerProgress>(() => loadPlayerProgress());
@@ -304,7 +313,7 @@ export default function App() {
   }, [phase, syncProgressFromEngine]);
 
   const handleChallengeBoss = useCallback(
-    (bossId: BossId) => {
+    (bossId: BossId | 'final-gauntlet') => {
       const engine = engineRef.current;
       if (!engine) return;
       engine.audio.unlock();
@@ -343,16 +352,24 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     engine.audio.unlock();
+    setRunSummary(null);
+    setDefeatSummary(null);
+    setShowZonesModal(false);
+    setShowSuitShop(false);
+    setShowAbilitiesModal(false);
+    setShowThreatBoard(false);
+    setShowTitleSettings(false);
+    if (phase === 'title' || courseId !== 'freeroam') {
+      setCourseId('freeroam');
+      engine.setCourse('freeroam');
+    }
     engine.triggerBossEncounter();
-    if (phase === 'paused') {
-      setShowZonesModal(false);
-      setShowSuitShop(false);
-      setShowAbilitiesModal(false);
-      setShowThreatBoard(false);
+    if (phase === 'paused' || phase === 'title') {
       setPhase('playing');
       engine.requestPointerLock();
+      triggerStartupControlsBanner();
     }
-  }, [phase]);
+  }, [courseId, phase, triggerStartupControlsBanner]);
 
   const handleOpenFullMap = useCallback(() => {
     engineRef.current?.exitPointerLock();
@@ -729,12 +746,18 @@ export default function App() {
         />
       )}
 
-      {/* 10-Tier Progressive Dhaka Villain Threat Board Modal */}
+      {/* 11-Stage Universal Dhaka Villain Gauntlet Threat Board Modal */}
       {showThreatBoard && (
         <VillainThreatBoardModal
           progress={playerProgress}
           activeBossId={hud.bossId}
+          gauntletStage={hud.gauntletStage}
+          gauntletCycle={hud.gauntletCycle}
+          isFinalAllTenWave={hud.isFinalAllTenWave}
+          bossActive={hud.bossActive}
+          onSummonNext={handleTriggerBoss}
           onChallengeBoss={handleChallengeBoss}
+          onChallengeFinalWave={() => handleChallengeBoss('final-gauntlet')}
           onClose={() => setShowThreatBoard(false)}
         />
       )}

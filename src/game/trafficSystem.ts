@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PLAYER_SAFETY_BUBBLE_M } from './chunkStreaming';
 import { getCorridorCenterX, getCorridorTangentYaw } from './courses';
 import type { GraphicsQuality, VehicleCollider } from './types';
 
@@ -18,11 +19,18 @@ interface MovingVehicle {
   length: number;
   width: number;
   height: number;
+  visuallyCulled: boolean;
+}
+
+export interface TrafficCullOptions {
+  playerX: number;
+  drawRadiusM: number;
+  frustum?: THREE.Frustum;
 }
 
 export interface DhakaTrafficSystem {
   group: THREE.Group;
-  update: (playerZ: number, dt: number) => void;
+  update: (playerZ: number, dt: number, cull?: TrafficCullOptions) => void;
   getActiveVehicleColliders: () => VehicleCollider[];
   applyVehicleBraking: (
     vehicleId: string,
@@ -194,7 +202,10 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   const initSpan = 960;
 
   const pushVehicle = (
-    v: Omit<MovingVehicle, 'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame' | 'heroPushVelZ' | 'stopRewarded'>,
+    v: Omit<
+      MovingVehicle,
+      'id' | 'baseSpeed' | 'heroHoldTimer' | 'heroBrakedThisFrame' | 'heroPushVelZ' | 'stopRewarded' | 'visuallyCulled'
+    >,
   ) => {
     vehicles.push({
       ...v,
@@ -204,6 +215,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       heroBrakedThisFrame: false,
       heroPushVelZ: 0,
       stopRewarded: false,
+      visuallyCulled: false,
     });
   };
 
@@ -362,9 +374,38 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     tailMat.color.setHex(isNightOrSunset ? 0xff2634 : 0xb8242e);
   };
 
-  const update = (playerZ: number, dt: number): void => {
+  const _cullSphere = new THREE.Sphere(new THREE.Vector3(), 6.5);
+
+  const hideVehicleSlot = (v: MovingVehicle, hasLights: boolean, litIdx: number): void => {
+    if (v.kind === 'bus') {
+      busMesh.setMatrixAt(v.slotIndex, zeroMat);
+      busWinMesh.setMatrixAt(v.slotIndex, zeroMat);
+    } else if (v.kind === 'cng') {
+      cngMesh.setMatrixAt(v.slotIndex, zeroMat);
+      cngRoofMesh.setMatrixAt(v.slotIndex, zeroMat);
+    } else if (v.kind === 'rickshaw') {
+      rickBaseMesh.setMatrixAt(v.slotIndex, zeroMat);
+      rickHoodMesh.setMatrixAt(v.slotIndex, zeroMat);
+    } else if (v.kind === 'bike') {
+      bikeMesh.setMatrixAt(v.slotIndex, zeroMat);
+    } else {
+      carMesh.setMatrixAt(v.slotIndex, zeroMat);
+      carCabinMesh.setMatrixAt(v.slotIndex, zeroMat);
+    }
+    if (hasLights) {
+      headlightMesh.setMatrixAt(litIdx, zeroMat);
+      taillightMesh.setMatrixAt(litIdx, zeroMat);
+    }
+  };
+
+  const update = (playerZ: number, dt: number, cull?: TrafficCullOptions): void => {
     const clampedZ = Math.max(-3400, Math.min(3900, playerZ));
-    const halfWindow = 480;
+    const drawRadiusM = cull ? Math.max(240, cull.drawRadiusM) : 480;
+    const halfWindow = Math.min(480, Math.round(drawRadiusM * 0.85));
+    const drawRadiusSq = drawRadiusM * drawRadiusM;
+    const safetyBubbleSq = PLAYER_SAFETY_BUBBLE_M * PLAYER_SAFETY_BUBBLE_M;
+    const playerX = cull ? cull.playerX : getCorridorCenterX(playerZ);
+    const frustum = cull?.frustum;
     activeColliders.length = 0;
 
     let litIdx = 0;
@@ -386,26 +427,11 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       const hasLights = v.kind !== 'rickshaw';
 
       if (!active) {
-        if (v.kind === 'bus') {
-          busMesh.setMatrixAt(v.slotIndex, zeroMat);
-          busWinMesh.setMatrixAt(v.slotIndex, zeroMat);
-        } else if (v.kind === 'cng') {
-          cngMesh.setMatrixAt(v.slotIndex, zeroMat);
-          cngRoofMesh.setMatrixAt(v.slotIndex, zeroMat);
-        } else if (v.kind === 'rickshaw') {
-          rickBaseMesh.setMatrixAt(v.slotIndex, zeroMat);
-          rickHoodMesh.setMatrixAt(v.slotIndex, zeroMat);
-        } else if (v.kind === 'bike') {
-          bikeMesh.setMatrixAt(v.slotIndex, zeroMat);
-        } else {
-          carMesh.setMatrixAt(v.slotIndex, zeroMat);
-          carCabinMesh.setMatrixAt(v.slotIndex, zeroMat);
+        if (!v.visuallyCulled) {
+          hideVehicleSlot(v, hasLights, litIdx);
+          v.visuallyCulled = true;
         }
-        if (hasLights) {
-          headlightMesh.setMatrixAt(litIdx, zeroMat);
-          taillightMesh.setMatrixAt(litIdx, zeroMat);
-          litIdx++;
-        }
+        if (hasLights) litIdx++;
         continue;
       }
 
@@ -438,23 +464,49 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       if (v.z > clampedZ + halfWindow) v.z -= halfWindow * 2;
 
       const cx = getCorridorCenterX(v.z);
+      const x = cx + v.laneOffset;
+      const dxP = x - playerX;
+      const dzP = v.z - playerZ;
+      const distSqP = dxP * dxP + dzP * dzP;
+
+      // Always update colliders inside safety bubble (and nearby 140m) so stopping/dodging never misses
       const tangentYaw = getCorridorTangentYaw(v.z);
       const heading = v.direction > 0 ? tangentYaw : tangentYaw + Math.PI;
-      const x = cx + v.laneOffset;
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
 
-      // Populate zero-GC moving vehicle collider for realistic collision, knockback & hero stopping/pushing
-      const col = colliderPool[i];
-      col.x = x;
-      col.y = v.height * 0.5;
-      col.z = v.z;
-      col.vx = sinH * v.speed;
-      col.vz = cosH * v.speed;
-      col.speed = v.speed;
-      col.dirX = sinH;
-      col.dirZ = cosH;
-      activeColliders.push(col);
+      if (distSqP <= 150 * 150) {
+        const col = colliderPool[i];
+        col.x = x;
+        col.y = v.height * 0.5;
+        col.z = v.z;
+        col.vx = sinH * v.speed;
+        col.vz = cosH * v.speed;
+        col.speed = v.speed;
+        col.dirX = sinH;
+        col.dirZ = cosH;
+        activeColliders.push(col);
+      }
+
+      // Skip visual matrix updates for traffic outside draw radius OR behind camera & > 95m from Spider-Man
+      let shouldCullVisual = distSqP > drawRadiusSq;
+      if (!shouldCullVisual && frustum && distSqP > safetyBubbleSq) {
+        _cullSphere.center.set(x, v.height * 0.5, v.z);
+        _cullSphere.radius = Math.max(4.5, v.length * 0.65);
+        if (!frustum.intersectsSphere(_cullSphere)) {
+          shouldCullVisual = true;
+        }
+      }
+
+      if (shouldCullVisual) {
+        if (!v.visuallyCulled) {
+          hideVehicleSlot(v, hasLights, litIdx);
+          v.visuallyCulled = true;
+        }
+        if (hasLights) litIdx++;
+        continue;
+      }
+      v.visuallyCulled = false;
 
       if (v.kind === 'bus') {
         dummy.position.set(x, 1.72, v.z);

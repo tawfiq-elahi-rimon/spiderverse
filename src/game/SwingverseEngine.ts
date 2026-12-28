@@ -2,17 +2,28 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SwingAudio } from './audio';
 import {
+  GAUNTLET_SOLO_STAGES,
   getBossById,
-  getRecommendedBossForLevel,
   isValidBossId,
 } from './bossRoster';
+import { ChunkStreamer, type StreamingStats } from './chunkStreaming';
 import { buildCheckpointBeacons, buildCityScene, type CityVisuals } from './cityBuilder';
+import {
+  computeHorizonFogRange,
+  getGraphicsConfig,
+  loadGraphicsQuality,
+  saveGraphicsQuality,
+  type GraphicsQualityConfig,
+} from './graphicsConfig';
 import {
   CombatVisualSystem,
   createCombatSimState,
   firePlayerWebBlast,
+  getFocusedBossEntity,
   performPlayerMeleeAttack,
   spawnBossEncounter,
+  spawnFinalGauntletWave,
+  spawnNextGauntletStage,
   stepCombatSimulation,
   type CombatSimState,
 } from './combatSystem';
@@ -52,7 +63,6 @@ import {
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
 import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
-import { createAviation, type Aviation } from './aviation';
 import type {
   AbilityKey,
   BossId,
@@ -124,12 +134,10 @@ export class SwingverseEngine {
   private rimLight: THREE.DirectionalLight;
 
   private buildings: BuildingBox[];
-  private activeBuildings: BuildingBox[];
+  private chunkStreamer: ChunkStreamer;
   private atmosphereMode: 'normal' | 'battleworld' | 'illusion' = 'normal';
-  private battleworldCollidersMerged = false;
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
-  private aviation: Aviation;
   private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
@@ -158,13 +166,14 @@ export class SwingverseEngine {
   // Simulation state
   private phase: GamePhase = 'title';
   private skyPresetId: SkyPresetId = 'day';
-  private graphicsQuality: GraphicsQuality = 'high';
+  private graphicsQuality: GraphicsQuality = loadGraphicsQuality();
+  private graphicsConfig: GraphicsQualityConfig = getGraphicsConfig(this.graphicsQuality);
   private course: CourseDefinition = BUILTIN_COURSES.freeroam;
   private customCheckpoints: Checkpoint[] = [];
   private playerProgress: PlayerProgress = loadPlayerProgress();
   private unlockedRadiusM = getUnlockedRadiusM(this.playerProgress.level);
   private player: PlayerSimState;
-  private combat: CombatSimState = createCombatSimState(16);
+  private combat: CombatSimState = createCombatSimState(14);
   private activeCheckpointIndex = 0;
   private raceElapsedSec = 0;
   private raceStarted = false;
@@ -291,9 +300,9 @@ export class SwingverseEngine {
 
     // Dhaka City World (Shewrapara Center, Begum Rokeya Sarani, 60-70 Story Skyscrapers, MRT-6 Viaduct)
     this.buildings = generateCityBuildings();
-    this.activeBuildings = this.buildings;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.cityVisuals = buildCityScene(this.buildings, maxAniso);
+    this.chunkStreamer = new ChunkStreamer(this.cityVisuals.chunks);
     this.cityVisuals.setUnlockedRadius(this.unlockedRadiusM, this.playerProgress.level);
     this.scene.add(this.cityVisuals.group);
 
@@ -301,16 +310,13 @@ export class SwingverseEngine {
     this.traffic = createDhakaTrafficSystem();
     this.scene.add(this.traffic.group);
 
-    // Airfield stands & helipads, runway traffic, city air traffic and helicopters
-    this.aviation = createAviation(this.buildings);
-    this.scene.add(this.aviation.group);
-
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
     this.combatVisuals = new CombatVisualSystem();
     this.scene.add(this.combatVisuals.group);
 
-    // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood
+    // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood + Saved AAA Graphics Preset
     this.applySkyPreset(this.skyPresetId);
+    this.applyGraphicsPreset(this.graphicsQuality, false);
 
     // Sculpted Articulated 5-Skin Athletic Hero Rig + Grounding Contact Shadow Disc
     this.spiderMan = createSpiderManRig(this.playerProgress.equippedSkinId);
@@ -406,6 +412,7 @@ export class SwingverseEngine {
     this.camPitch = initialSpawn.pitch;
     this.rebuildCourseBeacons();
     this.syncTitleCameraInstant();
+    this.updateChunkStreaming();
     this.emitHud(true);
 
     if (!this.isSoftwareGl) {
@@ -486,21 +493,63 @@ export class SwingverseEngine {
     return { progress: this.playerProgress, upgraded: res.upgraded };
   }
 
-  public triggerBossEncounter(waveOverride?: number, bossIdOverride?: BossId): void {
-    const targetBoss = bossIdOverride
-      ? getBossById(bossIdOverride)
-      : getRecommendedBossForLevel(this.playerProgress.level);
-    const nextWave =
-      waveOverride ??
-      (this.combat.active && this.combat.activeBossId === targetBoss.id
-        ? Math.max(1, this.combat.wave)
-        : 1);
-    const effectiveLevel = Math.max(this.playerProgress.level, targetBoss.unlockLevel, 1);
-    spawnBossEncounter(
+  public triggerBossEncounter(
+    waveOverride?: number,
+    bossIdOverride?: BossId | 'final-gauntlet',
+  ): void {
+    const effectiveLevel = Math.max(1, this.playerProgress.level);
+
+    if (bossIdOverride === 'final-gauntlet') {
+      const nextWave = waveOverride ?? this.combat.wave + 1;
+      spawnFinalGauntletWave(
+        this.combat,
+        effectiveLevel,
+        nextWave,
+        this.player.pos,
+        this.player.yaw,
+        this.buildings,
+      );
+      this.syncBattleworldAndAtmosphere(true);
+      this.combatVisuals.sync(this.combat, this.simTime, 0.016, this.player.pos);
+      this.audio.playBossSpawn();
+      this.actionBanner = 'FINAL GAUNTLET: ALL 10 VILLAINS IN DHAKA!';
+      this.actionBannerTimer = 4.2;
+      this.emitHud(true);
+      return;
+    }
+
+    if (bossIdOverride) {
+      const targetBoss = getBossById(bossIdOverride);
+      const nextWave =
+        waveOverride ??
+        (this.combat.active && this.combat.activeBossId === targetBoss.id
+          ? Math.max(1, this.combat.wave)
+          : 1);
+      spawnBossEncounter(
+        this.combat,
+        targetBoss.id,
+        effectiveLevel,
+        nextWave,
+        this.player.pos,
+        this.player.yaw,
+        this.buildings,
+      );
+      this.syncBattleworldAndAtmosphere(true);
+      this.combatVisuals.sync(this.combat, this.simTime, 0.016, this.player.pos);
+      this.audio.playBossSpawn();
+      this.actionBanner =
+        targetBoss.summonsWitchesOnWave2 && nextWave >= 2
+          ? `STAGE ${targetBoss.tier}/${GAUNTLET_SOLO_STAGES} · ${targetBoss.name.toUpperCase()} & 3 LATVERIAN WITCHES!`
+          : `STAGE ${targetBoss.tier}/${GAUNTLET_SOLO_STAGES}: ${targetBoss.name.toUpperCase()} IN DHAKA!`;
+      this.actionBannerTimer = 3.2;
+      this.emitHud(true);
+      return;
+    }
+
+    // Manual SUMMON button: immediately summons the next boss/stage in the Universal Gauntlet!
+    const spawned = spawnNextGauntletStage(
       this.combat,
-      targetBoss.id,
       effectiveLevel,
-      nextWave,
       this.player.pos,
       this.player.yaw,
       this.buildings,
@@ -508,11 +557,8 @@ export class SwingverseEngine {
     this.syncBattleworldAndAtmosphere(true);
     this.combatVisuals.sync(this.combat, this.simTime, 0.016, this.player.pos);
     this.audio.playBossSpawn();
-    this.actionBanner =
-      targetBoss.summonsWitchesOnWave2 && nextWave >= 2
-        ? `TIER ${targetBoss.tier} · ${targetBoss.name.toUpperCase()} & 3 LATVERIAN WITCHES!`
-        : `TIER ${targetBoss.tier} (${targetBoss.difficulty}/100): ${targetBoss.name.toUpperCase()} IN DHAKA!`;
-    this.actionBannerTimer = 3.2;
+    this.actionBanner = spawned.bannerText;
+    this.actionBannerTimer = spawned.isFinalWave ? 4.2 : 3.2;
     this.emitHud(true);
   }
 
@@ -592,6 +638,7 @@ export class SwingverseEngine {
           spawnParam === 'train' ||
           spawnParam === 'boss' ||
           spawnParam === 'boss2' ||
+          bossParam === 'final-gauntlet' ||
           isValidBossId(bossParam)
         ) {
           this.restartRun();
@@ -625,7 +672,7 @@ export class SwingverseEngine {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const spawnParam = params?.get('spawn') ?? null;
     const bossParam = params?.get('boss') ?? null;
-    if (isValidBossId(bossParam)) {
+    if (isValidBossId(bossParam) || bossParam === 'final-gauntlet') {
       // Spawn grounded cleanly on the open Begum Rokeya Sarani carriageway clear of trees
       const stZ = 195;
       return {
@@ -672,8 +719,7 @@ export class SwingverseEngine {
       this.unlockedRadiusM,
       abilityStats.maxHp,
     );
-    this.combat = createCombatSimState(18);
-    this.aviation.contacts.reset();
+    this.combat = createCombatSimState(14);
     this.activeCheckpointIndex = 0;
     this.raceElapsedSec = 0;
     this.raceStarted = false;
@@ -693,7 +739,9 @@ export class SwingverseEngine {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const spawnParam = params?.get('spawn') ?? null;
     const bossParam = params?.get('boss') ?? null;
-    if (isValidBossId(bossParam)) {
+    if (bossParam === 'final-gauntlet') {
+      this.triggerBossEncounter(1, 'final-gauntlet');
+    } else if (isValidBossId(bossParam)) {
       this.triggerBossEncounter(1, bossParam);
     } else if (spawnParam === 'boss') {
       this.triggerBossEncounter(1, 'dr-doom');
@@ -705,6 +753,7 @@ export class SwingverseEngine {
     }
 
     this.syncCameraInstant();
+    this.updateChunkStreaming();
     this.emitHud(true);
   }
 
@@ -716,24 +765,77 @@ export class SwingverseEngine {
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.applyGraphicsPreset(quality, true);
+  }
+
+  private applyGraphicsPreset(quality: GraphicsQuality, persist: boolean): void {
     this.graphicsQuality = quality;
-    const maxDpr = this.isSoftwareGl
-      ? 1
-      : quality === 'high'
-        ? Math.min(window.devicePixelRatio, 1.5)
-        : quality === 'medium'
-          ? Math.min(window.devicePixelRatio, 1.25)
-          : 1;
-    this.renderer.setPixelRatio(maxDpr);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'low';
-    this.keyLight.castShadow = !this.isSoftwareGl && quality !== 'low';
-    this.camera.far = quality === 'high' ? 3000 : quality === 'medium' ? 2200 : 1500;
+    const cfg = getGraphicsConfig(quality);
+    this.graphicsConfig = cfg;
+    if (persist) {
+      saveGraphicsQuality(quality);
+    }
+
+    const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const targetDpr = this.isSoftwareGl ? 1 : Math.min(deviceDpr, cfg.maxPixelRatio);
+    this.renderer.setPixelRatio(targetDpr);
+
+    const shadowsOn = !this.isSoftwareGl && cfg.enableSoftShadows;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.keyLight.castShadow = shadowsOn;
+
+    this.renderer.toneMapping = cfg.enableFilmicColorGrade
+      ? THREE.ACESFilmicToneMapping
+      : THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = cfg.enableFilmicColorGrade ? 1.06 : 1.0;
+
+    const { cameraFar } = computeHorizonFogRange(cfg.chunkDrawRadius);
+    this.camera.far = cameraFar;
     this.camera.updateProjectionMatrix();
+
+    this.cityVisuals.applyGraphicsConfig(cfg);
     this.traffic.setQuality(quality);
+    this.applyHorizonFog();
+
+    if (this.player) {
+      this.updateChunkStreaming();
+    }
   }
 
   public getGraphicsQuality(): GraphicsQuality {
     return this.graphicsQuality;
+  }
+
+  public getGraphicsConfig(): GraphicsQualityConfig {
+    return this.graphicsConfig;
+  }
+
+  public getStreamingStats(): StreamingStats {
+    return this.chunkStreamer.getStats();
+  }
+
+  private updateChunkStreaming(): void {
+    const bwActive = this.combat.battleworldActive && this.combat.battleworldColliders.length > 0;
+    this.chunkStreamer.update(
+      this.camera,
+      this.player.pos.x,
+      this.player.pos.z,
+      this.graphicsConfig.chunkDrawRadius,
+      bwActive ? this.combat.battleworldColliders : undefined,
+    );
+  }
+
+  private applyHorizonFog(): void {
+    const { near, far } = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+    if (this.atmosphereMode === 'illusion') {
+      this.scene.fog = new THREE.Fog(0x0b4f3a, 18, Math.min(220, Math.round(far * 0.45)));
+    } else if (this.atmosphereMode === 'battleworld') {
+      this.scene.fog = new THREE.Fog(0xfef3c7, near, far);
+    } else {
+      const preset = SKY_PRESETS[this.skyPresetId];
+      this.scene.fog = new THREE.Fog(preset.fogColor, near, far);
+    }
   }
 
   public placeCustomCheckpoint(): number {
@@ -829,7 +931,7 @@ export class SwingverseEngine {
     if (this.skyTexture) this.skyTexture.dispose();
     this.skyTexture = createPaintedSkyTexture(preset);
     this.scene.background = this.skyTexture;
-    this.scene.fog = new THREE.FogExp2(preset.fogColor, preset.fogDensity);
+    this.applyHorizonFog();
 
     this.keyLight.color.setHex(preset.keyLightColor);
     this.keyLight.intensity = preset.keyLightIntensity;
@@ -848,11 +950,8 @@ export class SwingverseEngine {
    */
   private syncBattleworldAndAtmosphere(forceRebuildColliders = false): void {
     const bwActive = this.combat.battleworldActive && this.combat.battleworldColliders.length > 0;
-    if (bwActive !== this.battleworldCollidersMerged || (bwActive && forceRebuildColliders)) {
-      this.battleworldCollidersMerged = bwActive;
-      this.activeBuildings = bwActive
-        ? [...this.buildings, ...this.combat.battleworldColliders]
-        : this.buildings;
+    if (forceRebuildColliders && this.player) {
+      this.updateChunkStreaming();
     }
 
     const desiredMode: 'normal' | 'battleworld' | 'illusion' = bwActive
@@ -884,15 +983,14 @@ export class SwingverseEngine {
         isNight: false,
       });
       this.scene.background = this.skyTexture;
-      this.scene.fog = new THREE.FogExp2(0xfef3c7, 0.00145);
+      this.applyHorizonFog();
       this.keyLight.color.setHex(0xfff8dc);
       this.keyLight.intensity = 2.6;
       this.hemiLight.color.setHex(0xfef9c3);
       this.hemiLight.intensity = 1.35;
       this.rimLight.color.setHex(0xfde047);
     } else if (desiredMode === 'illusion') {
-      const base = SKY_PRESETS[this.skyPresetId];
-      this.scene.fog = new THREE.FogExp2(0x0b4f3a, Math.max(base.fogDensity, 0.0038));
+      this.applyHorizonFog();
       this.rimLight.color.setHex(0x22ff99);
     } else {
       this.applySkyPreset(this.skyPresetId);
@@ -1114,54 +1212,9 @@ export class SwingverseEngine {
     return snap;
   }
 
-  /** Right-click on a flying helicopter. Bosses keep priority over it. */
-  private tryWebTrapHelicopter(cooldownSec: number): boolean {
-    const combat = this.combat;
-    if (combat.webBlastCooldown > 0 || this.player.hp <= 0 || combat.telekinesisActive) return false;
-    const cosP = Math.cos(-this.camPitch);
-    const dir = this._v2.set(
-      Math.sin(this.player.yaw) * cosP,
-      Math.sin(-this.camPitch),
-      Math.cos(this.player.yaw) * cosP,
-    );
-    const from = this._v1.set(this.player.pos.x, this.player.pos.y + 2.1, this.player.pos.z);
-    const bossInSights = combat.villains.some((v) => {
-      if (!v.alive) return false;
-      const dx = v.pos.x - from.x;
-      const dy = v.pos.y + 1.8 * v.scale - from.y;
-      const dz = v.pos.z - from.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (combat.active && dist < 42) return true;
-      return dist <= 88 && (dx * dir.x + dy * dir.y + dz * dir.z) / dist > 0.68;
-    });
-    if (bossInSights) return false;
-    const heli = this.aviation.helicopters.findWebTarget(from, dir);
-    if (!heli || !this.aviation.helicopters.webTrap(heli)) return false;
-
-    combat.webBlastCooldown = cooldownSec;
-    combat.webBlastMaxCooldown = cooldownSec;
-    this.player.webShootAnimTimer = 0.28;
-    this.player.characterYaw = Math.atan2(heli.pos.x - from.x, heli.pos.z - from.z);
-    // Strands of silk from the shooter to the rotor hub
-    for (let i = 1; i <= 14; i++) {
-      const t = i / 14;
-      this.spawnBurst(
-        THREE.MathUtils.lerp(from.x, heli.pos.x, t),
-        THREE.MathUtils.lerp(from.y, heli.pos.y + 5, t),
-        THREE.MathUtils.lerp(from.z, heli.pos.z, t),
-        2,
-        2,
-      );
-    }
-    this.audio.playWebFire();
-    this.audio.playWebTrapHit();
-    this.actionBanner = 'HELICOPTER ROTOR WEBBED!';
-    this.actionBannerTimer = 2.4;
-    return true;
-  }
-
   private spawnBurst(x: number, y: number, z: number, count: number, speed: number): void {
-    for (let i = 0; i < count; i++) {
+    const scaledCount = Math.max(1, Math.round(count * this.graphicsConfig.particleScale));
+    for (let i = 0; i < scaledCount; i++) {
       const p = this.particles[this.particleCursor];
       this.particleCursor = (this.particleCursor + 1) % this.particles.length;
       const theta = Math.random() * Math.PI * 2;
@@ -1472,10 +1525,11 @@ export class SwingverseEngine {
     const gps = worldToLatLng(this.player.pos.x, this.player.pos.z);
     const bests = loadBestTimes();
 
-    // Project active Boss, Witches & Decoys to minimap GPS & screen-space overhead indicators
+    // Project active Bosses, Witches & Decoys to minimap GPS & screen-space overhead indicators
     const bossMarkers: BossMapPoint[] = [];
     const bossIndicators: BossScreenIndicator[] = [];
-    let mainBossEntity = null;
+    const mainBossEntity = getFocusedBossEntity(this.combat, this.player.pos);
+    let remainingBossesInEncounter = 0;
     let witchesAlive = 0;
     let witchesTotal = 0;
 
@@ -1484,8 +1538,8 @@ export class SwingverseEngine {
       if (v.kind === 'witch') {
         witchesTotal++;
         if (v.alive) witchesAlive++;
-      } else if (v.kind === 'doom' && !v.isDecoy) {
-        mainBossEntity = v;
+      } else if (v.kind === 'doom' && !v.isDecoy && v.alive) {
+        remainingBossesInEncounter++;
       }
       if (!v.alive) continue;
 
@@ -1538,7 +1592,11 @@ export class SwingverseEngine {
       });
     }
 
-    const activeBossDef = this.combat.activeBossId ? getBossById(this.combat.activeBossId) : null;
+    const activeBossDef = mainBossEntity
+      ? getBossById(mainBossEntity.bossId)
+      : this.combat.activeBossId
+        ? getBossById(this.combat.activeBossId)
+        : null;
     const totalBossHp = this.combat.villains.reduce(
       (s, v) => s + (v.alive && !v.isDecoy ? v.hp : 0),
       0,
@@ -1605,13 +1663,19 @@ export class SwingverseEngine {
       xpGainText: this.xpGainTimer > 0 ? this.xpGainText : null,
       coinGainText: this.coinGainTimer > 0 ? this.coinGainText : null,
       bossActive: this.combat.active,
-      bossId: this.combat.activeBossId,
-      bossTier: this.combat.activeBossTier,
-      bossDifficulty: this.combat.activeBossDifficulty,
+      bossId: mainBossEntity ? mainBossEntity.bossId : this.combat.activeBossId,
+      bossTier: mainBossEntity ? mainBossEntity.tier : this.combat.activeBossTier,
+      bossDifficulty: mainBossEntity ? mainBossEntity.difficulty : this.combat.activeBossDifficulty,
       bossThreatClass: activeBossDef ? activeBossDef.threatClass : null,
       bossGrounded: Boolean(mainBossEntity?.isGrounded),
-      bossAccentColor: this.combat.activeBossAccent,
+      bossAccentColor: mainBossEntity ? mainBossEntity.color : this.combat.activeBossAccent,
       bossWave: this.combat.wave,
+      gauntletStage: this.combat.gauntletStage,
+      gauntletCycle: this.combat.gauntletCycle,
+      isFinalAllTenWave: this.combat.isFinalAllTenWave,
+      remainingBossesInEncounter,
+      totalBossesInEncounter: this.combat.totalBossesInEncounter,
+      nextBossSpawnSec: Math.max(0, Math.ceil(this.combat.nextSpawnTimer)),
       bossTitle,
       bossHp: Math.ceil(mainBossEntity && mainBossEntity.alive ? mainBossEntity.hp : totalBossHp),
       bossMaxHp:
@@ -1692,26 +1756,13 @@ export class SwingverseEngine {
       this.metroRaceCooldown = Math.max(0, this.metroRaceCooldown - dt);
     }
 
-    // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & street traffic!
+    // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & frustum-culled street traffic!
     this.cityVisuals.updateMetroTrains(dt, this.simTime);
-    this.traffic.update(this.player.pos.z, dt);
-    if (this.phase !== 'paused') {
-      this.aviation.update(dt, this.player.pos);
-      if (this.phase === 'playing') {
-        this.aviation.contacts.carry(this.player);
-        for (const dist of this.aviation.applyExplosions(this.player)) {
-          this.audio.playExplosion(dist);
-        }
-      }
-    }
-    const sound = this.aviation.soundState(this.player.pos);
-    this.audio.updateAviation(
-      sound.planeDist,
-      sound.heliDist,
-      sound.heliRpm,
-      sound.heliStutter,
-      this.phase === 'playing',
-    );
+    this.traffic.update(this.player.pos.z, dt, {
+      playerX: this.player.pos.x,
+      drawRadiusM: this.graphicsConfig.chunkDrawRadius,
+      frustum: this.chunkStreamer.frustum,
+    });
 
     // Update dynamic circular Dhaka horizon boundary intensity based on proximity to unlocked radius
     const boundaryWarningStart = Math.max(0, this.unlockedRadiusM - 540);
@@ -1763,15 +1814,15 @@ export class SwingverseEngine {
           this.raceElapsedSec += dt;
         }
 
-        const airAnchor =
-          input.swingHeld || input.swingJustPressed
-            ? this.aviation.contacts.findAirAnchor(this.player.pos, this.player.yaw, this.camPitch)
-            : null;
+        const localBuildings =
+          this.chunkStreamer.activeColliders.length > 0
+            ? this.chunkStreamer.activeColliders
+            : this.buildings;
 
         const events = stepPlayerSimulation(
           this.player,
           input,
-          this.activeBuildings,
+          localBuildings,
           this.course.checkpoints,
           this.activeCheckpointIndex,
           this.simTime,
@@ -1787,12 +1838,8 @@ export class SwingverseEngine {
             hpRegenPerSec: abilityStats.hpRegenPerSec,
             speedSlowMult: this.combat.playerSnareTimer > 0 ? 0.58 : 1.0,
             telekinesisLocked: this.combat.telekinesisActive,
-            airAnchor,
           },
         );
-
-        // Land on, ride, swing from and bump into aircraft (no damage)
-        this.aviation.contacts.resolve(this.player);
 
         // Apply Superhero Train / Vehicle Stopping + Forward Pushing Power!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
@@ -1903,7 +1950,7 @@ export class SwingverseEngine {
         }
 
         // Right-Click Web-Shooter Stun Blast!
-        if (input.webShotJustPressed && !this.tryWebTrapHelicopter(abilityStats.webCooldownSec)) {
+        if (input.webShotJustPressed) {
           const fired = firePlayerWebBlast(
             this.combat,
             this.player,
@@ -1950,6 +1997,15 @@ export class SwingverseEngine {
             this.player.grounded = false;
           }
         }
+        if (combatEvents.defeatedBossIdsThisStep.length > 0) {
+          for (let dIdx = 0; dIdx < combatEvents.defeatedBossIdsThisStep.length; dIdx++) {
+            this.playerProgress = markBossDefeated(
+              this.playerProgress,
+              combatEvents.defeatedBossIdsThisStep[dIdx],
+            );
+          }
+          savePlayerProgress(this.playerProgress);
+        }
         if (combatEvents.waveCleared !== null) {
           if (combatEvents.bossDefeatedId) {
             this.playerProgress = markBossDefeated(
@@ -1958,19 +2014,22 @@ export class SwingverseEngine {
             );
             savePlayerProgress(this.playerProgress);
           }
-          const bossLabel = combatEvents.bossDefeatedId
-            ? getBossById(combatEvents.bossDefeatedId).name.toUpperCase()
-            : `WAVE ${combatEvents.waveCleared}`;
+          const bossLabel = combatEvents.gauntletCompleted
+            ? 'ALL-10 GAUNTLET COMPLETE'
+            : combatEvents.bossDefeatedId
+              ? `${getBossById(combatEvents.bossDefeatedId).name.toUpperCase()} DEFEATED`
+              : `WAVE ${combatEvents.waveCleared} CLEARED`;
           this.awardRewards(
             combatEvents.xpRewarded,
             combatEvents.coinsRewarded,
-            `${bossLabel} DEFEATED`,
+            bossLabel,
           );
           this.audio.playCourseComplete();
         }
         if (combatEvents.bannerText) {
           this.actionBanner = combatEvents.bannerText;
-          this.actionBannerTimer = 2.8;
+          this.actionBannerTimer =
+            combatEvents.finalWaveSpawned || combatEvents.gauntletCompleted ? 4.4 : 2.8;
         }
 
         // Check Spider-Man Defeat (0 HP -> AAA Game Over Screen!)
@@ -2157,6 +2216,9 @@ export class SwingverseEngine {
     this.updateParticles(dt);
     this.updateCamera(dt);
 
+    // GTA-style 280m spatial chunk streaming & strict behind-camera frustum culling (zero GC)
+    this.updateChunkStreaming();
+
     if (this.phase === 'playing') {
       this.emitHud(false);
     }
@@ -2191,7 +2253,6 @@ export class SwingverseEngine {
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
     this.traffic.dispose();
-    this.aviation.dispose();
     this.combatVisuals.dispose();
     this.spiderMan.dispose();
     this.audio.dispose();

@@ -3,6 +3,24 @@ import type { BossDefinition, ScaledBossStats } from './types';
 
 export const MAX_ACTIVE_PROJECTILES = 40;
 export const MAX_ACTIVE_SUMMONS_PER_BOSS = 4;
+export const MAX_ACTIVE_SUMMONS_FINAL_WAVE = 3;
+export const GAUNTLET_SOLO_STAGES = 10;
+export const GAUNTLET_FINAL_STAGE = 11;
+
+/**
+ * STRICT TELEPORTATION WHITELIST:
+ * ONLY Scarlet Witch, Doctor Doom, and God Emperor Doom may ever teleport/blink.
+ * The other 7 villains MUST NEVER teleport (not even leash-teleport).
+ */
+export const TELEPORT_ALLOWED_BOSS_IDS: ReadonlySet<BossId> = new Set<BossId>([
+  'scarlet-witch',
+  'dr-doom',
+  'god-emperor-doom',
+]);
+
+export function canBossTeleport(bossId: BossId): boolean {
+  return TELEPORT_ALLOWED_BOSS_IDS.has(bossId);
+}
 
 export const BOSS_ROSTER: readonly BossDefinition[] = [
   {
@@ -32,13 +50,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.02,
     baseHp: 240,
     defense: 0.05,
-    primaryDmg: 18,
-    secondaryDmg: 22,
-    specialDmg: 24,
-    ultimateDmg: 30,
-    lightDmg: 18,
-    heavyDmg: 24,
-    ultDmg: 30,
+    primaryDmg: 15,
+    secondaryDmg: 18,
+    specialDmg: 20,
+    ultimateDmg: 24,
+    lightDmg: 15,
+    heavyDmg: 20,
+    ultDmg: 24,
     walkSpeed: 6.4,
     airSpeed: 12.2,
     webResist: 1.0,
@@ -110,13 +128,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.02,
     baseHp: 310,
     defense: 0.08,
-    primaryDmg: 24,
-    secondaryDmg: 28,
-    specialDmg: 32,
-    ultimateDmg: 38,
-    lightDmg: 24,
-    heavyDmg: 32,
-    ultDmg: 38,
+    primaryDmg: 21,
+    secondaryDmg: 25,
+    specialDmg: 28,
+    ultimateDmg: 33,
+    lightDmg: 21,
+    heavyDmg: 28,
+    ultDmg: 33,
     walkSpeed: 7.4,
     airSpeed: 17.5,
     webResist: 0.94,
@@ -188,13 +206,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.04,
     baseHp: 390,
     defense: 0.12,
-    primaryDmg: 24,
-    secondaryDmg: 32,
-    specialDmg: 34,
-    ultimateDmg: 44,
-    lightDmg: 24,
-    heavyDmg: 34,
-    ultDmg: 44,
+    primaryDmg: 23,
+    secondaryDmg: 28,
+    specialDmg: 31,
+    ultimateDmg: 37,
+    lightDmg: 23,
+    heavyDmg: 31,
+    ultDmg: 37,
     walkSpeed: 8.4,
     airSpeed: 0,
     webResist: 0.9,
@@ -265,13 +283,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.12,
     baseHp: 490,
     defense: 0.16,
-    primaryDmg: 28,
-    secondaryDmg: 35,
-    specialDmg: 38,
-    ultimateDmg: 48,
-    lightDmg: 28,
-    heavyDmg: 38,
-    ultDmg: 48,
+    primaryDmg: 27,
+    secondaryDmg: 32,
+    specialDmg: 36,
+    ultimateDmg: 43,
+    lightDmg: 27,
+    heavyDmg: 36,
+    ultDmg: 43,
     walkSpeed: 7.6,
     airSpeed: 15.8,
     webResist: 0.85,
@@ -342,13 +360,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.08,
     baseHp: 610,
     defense: 0.19,
-    primaryDmg: 30,
-    secondaryDmg: 38,
-    specialDmg: 42,
-    ultimateDmg: 52,
-    lightDmg: 30,
-    heavyDmg: 42,
-    ultDmg: 52,
+    primaryDmg: 31,
+    secondaryDmg: 37,
+    specialDmg: 41,
+    ultimateDmg: 49,
+    lightDmg: 31,
+    heavyDmg: 41,
+    ultDmg: 49,
     walkSpeed: 8.6,
     airSpeed: 14.8,
     webResist: 0.78,
@@ -420,12 +438,12 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     baseHp: 780,
     defense: 0.22,
     primaryDmg: 35,
-    secondaryDmg: 44,
-    specialDmg: 48,
-    ultimateDmg: 60,
+    secondaryDmg: 42,
+    specialDmg: 46,
+    ultimateDmg: 55,
     lightDmg: 35,
-    heavyDmg: 48,
-    ultDmg: 60,
+    heavyDmg: 46,
+    ultDmg: 55,
     walkSpeed: 9.0,
     airSpeed: 0,
     webResist: 0.5,
@@ -498,13 +516,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.36,
     baseHp: 920,
     defense: 0.26,
-    primaryDmg: 36,
-    secondaryDmg: 46,
-    specialDmg: 50,
-    ultimateDmg: 62,
-    lightDmg: 36,
-    heavyDmg: 48,
-    ultDmg: 62,
+    primaryDmg: 39,
+    secondaryDmg: 47,
+    specialDmg: 51,
+    ultimateDmg: 61,
+    lightDmg: 39,
+    heavyDmg: 51,
+    ultDmg: 61,
     walkSpeed: 7.8,
     airSpeed: 0,
     webResist: 0.45,
@@ -575,13 +593,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.03,
     baseHp: 980,
     defense: 0.24,
-    primaryDmg: 35,
-    secondaryDmg: 45,
-    specialDmg: 44,
-    ultimateDmg: 62,
-    lightDmg: 35,
-    heavyDmg: 45,
-    ultDmg: 62,
+    primaryDmg: 43,
+    secondaryDmg: 51,
+    specialDmg: 55,
+    ultimateDmg: 66,
+    lightDmg: 43,
+    heavyDmg: 55,
+    ultDmg: 66,
     walkSpeed: 7.4,
     airSpeed: 15.2,
     webResist: 0.7,
@@ -653,13 +671,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.12,
     baseHp: 1140,
     defense: 0.30,
-    primaryDmg: 34,
-    secondaryDmg: 42,
-    specialDmg: 46,
-    ultimateDmg: 58,
-    lightDmg: 34,
-    heavyDmg: 44,
-    ultDmg: 58,
+    primaryDmg: 47,
+    secondaryDmg: 55,
+    specialDmg: 60,
+    ultimateDmg: 72,
+    lightDmg: 47,
+    heavyDmg: 60,
+    ultDmg: 72,
     walkSpeed: 7.2,
     airSpeed: 14.5,
     webResist: 0.68,
@@ -732,13 +750,13 @@ export const BOSS_ROSTER: readonly BossDefinition[] = [
     scale: 1.18,
     baseHp: 1520,
     defense: 0.34,
-    primaryDmg: 45,
-    secondaryDmg: 52,
-    specialDmg: 56,
-    ultimateDmg: 68,
-    lightDmg: 45,
-    heavyDmg: 55,
-    ultDmg: 68,
+    primaryDmg: 52,
+    secondaryDmg: 61,
+    specialDmg: 66,
+    ultimateDmg: 78,
+    lightDmg: 52,
+    heavyDmg: 66,
+    ultDmg: 78,
     walkSpeed: 8.0,
     airSpeed: 17.0,
     webResist: 0.6,
@@ -802,48 +820,78 @@ export function getBossById(id: BossId): BossDefinition {
   return BOSS_BY_ID[id] ?? BOSS_ROSTER[0];
 }
 
-export function isBossUnlocked(boss: BossDefinition, playerLevel: number): boolean {
-  return Math.max(0, Math.floor(playerLevel)) >= boss.unlockLevel;
+export function isBossUnlocked(_boss: BossDefinition, _playerLevel: number): boolean {
+  // Universal Progressive Gauntlet: all 10 villains are part of the sequential roster at every player level
+  return true;
 }
 
-export function getUnlockedBosses(playerLevel: number): BossDefinition[] {
-  return BOSS_ROSTER.filter((b) => isBossUnlocked(b, playerLevel));
-}
-
-export function getRecommendedBossForLevel(playerLevel: number): BossDefinition {
-  const unlocked = getUnlockedBosses(playerLevel);
-  return unlocked.length > 0 ? unlocked[unlocked.length - 1] : BOSS_ROSTER[0];
+export function getUnlockedBosses(_playerLevel: number): BossDefinition[] {
+  return [...BOSS_ROSTER];
 }
 
 /**
- * Scales Boss Max HP, Defense, and all 4 Attack Damage tiers by BOTH
- * Boss Difficulty Rating (10/100 -> 100/100) and Player Level (LV 1 -> LV 20+).
+ * Returns the boss definition for Gauntlet Stage 1..10 (null for Stage 11 All-10 Finale).
+ */
+export function getBossForGauntletStage(stage: number): BossDefinition | null {
+  const safeStage = Math.max(1, Math.floor(stage));
+  if (safeStage > GAUNTLET_SOLO_STAGES) return null;
+  return BOSS_ROSTER[safeStage - 1] ?? BOSS_ROSTER[0];
+}
+
+export function getRecommendedBossForLevel(_playerLevel: number, gauntletStage = 1): BossDefinition {
+  return getBossForGauntletStage(gauntletStage) ?? BOSS_ROSTER[0];
+}
+
+/**
+ * Soft-caps extreme high-level hits so top-tier bosses stay thrilling (~135-145 DMG max at LV 115
+ * against a 350 HP Spider-Man) without unfair 1-hit instant kills.
+ */
+function softCapBossDamage(raw: number, knee = 78, ceiling = 148): number {
+  if (raw <= knee) return Math.round(raw);
+  return Math.round(knee + (ceiling - knee) * (1 - Math.exp(-(raw - knee) / 110)));
+}
+
+/**
+ * Dynamic Player-Level-Scaled Damage & HP for Universal Gauntlet (LV 1 -> LV 115+):
+ * - At LV 1: Mysterio = 15, Green Goblin = 21, Red Skull = 23, Ultron = 27, ..., God Emperor Doom = 52
+ * - At LV 115: Mysterio = 52 (~3.47x LV 1), top-tier heavy hits soft-capped ~135-145 DMG
+ * - Stage 11 (isFinalWave = true): ~60% individual HP and relaxed attack cadence so all-10 is winnable
  */
 export function computeScaledBossStats(
   bossId: BossId,
   playerLevel: number,
   wave = 1,
+  isFinalWave = false,
 ): ScaledBossStats {
   const def = getBossById(bossId);
-  const safeLv = Math.max(1, Math.min(30, Math.floor(playerLevel) || 1));
+  const safeLv = Math.max(1, Math.floor(playerLevel) || 1);
   const safeWave = Math.max(1, Math.floor(wave));
+  const lvSteps = Math.max(0, safeLv - 1);
 
   const diffNorm = def.difficulty / 100; // 0.10 .. 1.00
-  const nativeLv = Math.max(1, def.unlockLevel || 1);
-  const lvDelta = Math.max(0, safeLv - nativeLv);
 
-  const hpLevelMult = 1 + lvDelta * (0.055 + diffNorm * 0.025) + (safeWave - 1) * 0.18;
-  const dmgLevelMult = 1 + lvDelta * (0.024 + diffNorm * 0.014) + (safeWave - 1) * 0.08;
-  const rewardMult = 1 + lvDelta * 0.045 + (safeWave - 1) * 0.22;
-  const defense = Number(Math.min(0.45, def.defense + lvDelta * 0.004).toFixed(3));
+  // Smooth damage scaling anchored so LV 1 = 1.0x and LV 115 (lvSteps=114) = 3.467x (Mysterio 15 -> 52)
+  const dmgLevelMult =
+    (1 + 2.467 * Math.pow(lvSteps / 114, 0.92)) * (1 + (safeWave - 1) * 0.05);
 
-  const primaryDmg = Math.round(def.primaryDmg * dmgLevelMult);
-  const secondaryDmg = Math.round(def.secondaryDmg * dmgLevelMult);
-  const specialDmg = Math.round(def.specialDmg * dmgLevelMult);
-  const ultimateDmg = Math.round(def.ultimateDmg * dmgLevelMult);
+  // Smooth HP scaling so early tiers are never 1-shotted by a LV 115 maxed-melee hero
+  const soloHpMult =
+    1 + Math.pow(lvSteps / 20, 0.88) * 1.15 + (safeWave - 1) * 0.14;
+  const finalWaveHpMult = isFinalWave ? 0.6 : 1.0;
+
+  // Stage 11 softens damage slightly (0.88x) & slows individual attack cadence so all-10 stays fair
+  const finalWaveDmgMult = isFinalWave ? 0.88 : 1.0;
+
+  const rewardMult = 1 + Math.pow(lvSteps / 20, 0.8) * 0.38 + (safeWave - 1) * 0.18;
+  const defense = Number(Math.min(0.42, def.defense + Math.min(0.14, lvSteps * 0.0014)).toFixed(3));
+
+  const primaryDmg = softCapBossDamage(def.primaryDmg * dmgLevelMult * finalWaveDmgMult);
+  const secondaryDmg = softCapBossDamage(def.secondaryDmg * dmgLevelMult * finalWaveDmgMult);
+  const specialDmg = softCapBossDamage(def.specialDmg * dmgLevelMult * finalWaveDmgMult);
+  const ultimateDmg = softCapBossDamage(def.ultimateDmg * dmgLevelMult * finalWaveDmgMult);
 
   return {
-    maxHp: Math.round(def.baseHp * hpLevelMult),
+    maxHp: Math.max(80, Math.round(def.baseHp * soloHpMult * finalWaveHpMult)),
     defense,
     primaryDmg,
     secondaryDmg,
@@ -853,7 +901,10 @@ export function computeScaledBossStats(
     heavyDmg: Math.max(secondaryDmg, specialDmg),
     ultDmg: ultimateDmg,
     attackCadenceMult: Number(
-      (1 + diffNorm * 0.35 + Math.min(0.25, lvDelta * 0.012)).toFixed(2),
+      (
+        (isFinalWave ? 0.62 : 1.0) *
+        (1 + diffNorm * 0.25 + Math.min(0.2, lvSteps * 0.002))
+      ).toFixed(2),
     ),
     coinReward: Math.round(def.coinReward * rewardMult),
     xpReward: Math.round(def.xpReward * rewardMult),

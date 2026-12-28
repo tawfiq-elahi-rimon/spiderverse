@@ -3,17 +3,23 @@ import test from 'node:test';
 import {
   BOSS_ROSTER,
   MAX_ACTIVE_PROJECTILES,
+  MAX_ACTIVE_SUMMONS_FINAL_WAVE,
   MAX_ACTIVE_SUMMONS_PER_BOSS,
+  TELEPORT_ALLOWED_BOSS_IDS,
+  canBossTeleport,
   computeScaledBossStats,
-  getRecommendedBossForLevel,
+  getBossForGauntletStage,
   isBossUnlocked,
 } from './bossRoster.ts';
 import {
   createCombatSimState,
   firePlayerWebBlast,
+  getFocusedBossEntity,
   performPlayerMeleeAttack,
   spawnBossEncounter,
   spawnBossWave,
+  spawnFinalGauntletWave,
+  spawnNextGauntletStage,
   stepCombatSimulation,
 } from './combatSystem.ts';
 import { createInitialPlayerState } from './physics.ts';
@@ -35,6 +41,8 @@ test('10-Tier Boss Roster has exact Difficulty 10..100, 4 attacks each, strict f
     'god-emperor-doom',
   ];
 
+  const expectedLv1Primary = [15, 21, 23, 27, 31, 35, 39, 43, 47, 52];
+
   for (let i = 0; i < BOSS_ROSTER.length; i++) {
     const b = BOSS_ROSTER[i];
     assert.equal(b.id, expectedIds[i]);
@@ -42,10 +50,16 @@ test('10-Tier Boss Roster has exact Difficulty 10..100, 4 attacks each, strict f
     assert.equal(b.difficulty, expectedDifficulties[i]);
     assert.equal(b.moves.length, 4, `${b.name} must have exactly 4 attacks`);
     assert.ok(b.visualColorLabel.length > 0);
-    const stats = computeScaledBossStats(b.id, Math.max(1, b.unlockLevel), 1);
-    assert.ok(stats.lightDmg >= 18, `${b.name} lightDmg must be >= 18`);
-    assert.ok(stats.heavyDmg > stats.lightDmg, `${b.name} heavyDmg > lightDmg`);
-    assert.ok(stats.ultDmg > stats.heavyDmg, `${b.name} ultDmg > heavyDmg`);
+    const lv1Stats = computeScaledBossStats(b.id, 1, 1, false);
+    assert.equal(
+      lv1Stats.primaryDmg,
+      expectedLv1Primary[i],
+      `${b.name} LV 1 primaryDmg must equal ${expectedLv1Primary[i]}`,
+    );
+    assert.ok(lv1Stats.heavyDmg > lv1Stats.lightDmg, `${b.name} heavyDmg > lightDmg`);
+    assert.ok(lv1Stats.ultDmg > lv1Stats.heavyDmg, `${b.name} ultDmg > heavyDmg`);
+    assert.equal(isBossUnlocked(b, 0), true, `${b.name} must be accessible at LV 0 in universal gauntlet`);
+    assert.equal(isBossUnlocked(b, 1), true, `${b.name} must be accessible at LV 1 in universal gauntlet`);
   }
 
   // Strict flight / ground / super-jump / teleport rules
@@ -64,14 +78,21 @@ test('10-Tier Boss Roster has exact Difficulty 10..100, 4 attacks each, strict f
   assert.equal(byId['scarlet-witch'].flight.canFly, true);
   assert.equal(byId['dr-doom'].flight.canFly, true);
   assert.equal(byId['god-emperor-doom'].flight.canFly, true);
-  assert.equal(byId['god-emperor-doom'].flight.canTeleport, true);
 
-  // Level-based unlocks progress from Mysterio (LV 0) -> God Emperor Doom (LV 20)
-  assert.equal(isBossUnlocked(BOSS_ROSTER[0], 0), true);
-  assert.equal(isBossUnlocked(BOSS_ROSTER[9], 19), false);
-  assert.equal(isBossUnlocked(BOSS_ROSTER[9], 20), true);
-  assert.equal(getRecommendedBossForLevel(1).id, 'mysterio');
-  assert.equal(getRecommendedBossForLevel(20).id, 'god-emperor-doom');
+  // Strict 3-boss teleportation whitelist
+  assert.deepEqual([...TELEPORT_ALLOWED_BOSS_IDS].sort(), [
+    'dr-doom',
+    'god-emperor-doom',
+    'scarlet-witch',
+  ]);
+  for (const b of BOSS_ROSTER) {
+    const allowed =
+      b.id === 'scarlet-witch' || b.id === 'dr-doom' || b.id === 'god-emperor-doom';
+    assert.equal(canBossTeleport(b.id), allowed, `canBossTeleport mismatch for ${b.id}`);
+    assert.equal(b.flight.canTeleport, allowed, `flight.canTeleport mismatch for ${b.id}`);
+  }
+  assert.equal(getBossForGauntletStage(1)?.id, 'mysterio');
+  assert.equal(getBossForGauntletStage(10)?.id, 'god-emperor-doom');
 });
 
 test('T1 Mysterio spawns illusion clones & attack drones, illusion clones pop in 1 hit, and respects summon cap', () => {
@@ -376,3 +397,177 @@ test('T10 God Emperor Doom activates reversible Battleworld platforms & collider
   assert.equal(combat.battleworldPlatforms.length, 0);
   assert.equal(combat.battleworldColliders.length, 0);
 });
+
+test('Dynamic Player-Level Scaling (LV 1 -> LV 115) scales damage & HP smoothly with fair soft-cap and 60% Stage 11 HP', () => {
+  const mysLv1 = computeScaledBossStats('mysterio', 1, 1, false);
+  const mysLv115 = computeScaledBossStats('mysterio', 115, 1, false);
+  const gedLv1 = computeScaledBossStats('god-emperor-doom', 1, 1, false);
+  const gedLv30 = computeScaledBossStats('god-emperor-doom', 30, 1, false);
+  const gedLv115 = computeScaledBossStats('god-emperor-doom', 115, 1, false);
+  const gedLv115Final = computeScaledBossStats('god-emperor-doom', 115, 1, true);
+
+  assert.equal(mysLv1.primaryDmg, 15);
+  assert.ok(
+    mysLv115.primaryDmg >= 50 && mysLv115.primaryDmg <= 54,
+    `Expected Mysterio LV 115 primary ~52 DMG, got ${mysLv115.primaryDmg}`,
+  );
+  assert.equal(gedLv1.primaryDmg, 52);
+  assert.ok(
+    gedLv115.ultimateDmg >= 130 && gedLv115.ultimateDmg <= 148,
+    `Expected God Emperor Doom LV 115 ult soft-capped ~135..148 DMG, got ${gedLv115.ultimateDmg}`,
+  );
+  // HP continues scaling smoothly beyond LV 30 (no old LV 30 clamp)
+  assert.ok(gedLv115.maxHp > gedLv30.maxHp, 'LV 115 boss HP must exceed LV 30 boss HP');
+  assert.ok(mysLv115.maxHp > mysLv1.maxHp, 'LV 115 Mysterio HP must exceed LV 1 HP');
+  // Stage 11 All-10 Wave applies 60% solo HP
+  const ratio = gedLv115Final.maxHp / gedLv115.maxHp;
+  assert.ok(
+    ratio >= 0.58 && ratio <= 0.62,
+    `Expected Stage 11 HP ratio ~0.60, got ${ratio.toFixed(3)}`,
+  );
+});
+
+test('Universal 11-Stage Gauntlet progresses Mysterio -> ... -> God Emperor Doom -> All-10 Finale -> Stage 1 identically at LV 1 and LV 115', () => {
+  for (const playerLevel of [1, 115]) {
+    const combat = createCombatSimState(14);
+    const player = createInitialPlayerState({ x: 40, y: 0, z: 40 }, 0, 2800, 350);
+    const stats = getAbilityStats(DEFAULT_ABILITIES);
+
+    assert.equal(combat.gauntletStage, 1);
+    assert.equal(combat.gauntletCycle, 1);
+
+    // Clear Stages 1..10 sequentially
+    for (let stage = 1; stage <= 10; stage++) {
+      const spawnRes = spawnNextGauntletStage(combat, playerLevel, player.pos, player.yaw);
+      assert.ok(spawnRes.bannerText.length > 0);
+      assert.equal(spawnRes.stage, stage);
+      assert.equal(combat.isFinalAllTenWave, false);
+      const expectedBoss = BOSS_ROSTER[stage - 1];
+      assert.equal(
+        combat.activeBossId,
+        expectedBoss.id,
+        `LV ${playerLevel} Stage ${stage} must spawn ${expectedBoss.id}`,
+      );
+
+      // Defeat every enemy in this stage
+      for (const v of combat.villains) {
+        v.forceFieldHp = 0;
+        v.hp = 0;
+        v.alive = false;
+      }
+      const ev = stepCombatSimulation(combat, player, 0.02, stage * 2, stats, false, undefined, playerLevel);
+      assert.equal(ev.bossDefeatedId, expectedBoss.id);
+      assert.equal(combat.gauntletStage, stage + 1);
+      assert.ok(
+        combat.nextSpawnTimer >= 12 && combat.nextSpawnTimer <= 18,
+        `Natural pause after Stage ${stage} must be 12..18s, got ${combat.nextSpawnTimer}`,
+      );
+    }
+
+    // Stage 11: Final All-10 Wave spawns automatically via spawnNextGauntletStage
+    const finalRes = spawnNextGauntletStage(combat, playerLevel, player.pos, player.yaw);
+    assert.equal(finalRes.isFinalWave, true);
+    assert.equal(combat.isFinalAllTenWave, true);
+    assert.ok(finalRes.bannerText.includes('FINAL GAUNTLET: ALL 10 VILLAINS IN DHAKA!'));
+    const mainBosses = combat.villains.filter((v) => !v.isMinion && !v.isDecoy);
+    assert.equal(mainBosses.length, 10, 'Stage 11 must spawn all 10 villains simultaneously');
+    assert.equal(new Set(mainBosses.map((v) => v.bossId)).size, 10);
+
+    // Clear all 10 villains -> DHAKA SAVED — GAUNTLET COMPLETE! and loop back to Stage 1
+    for (const v of combat.villains) {
+      v.forceFieldHp = 0;
+      v.hp = 0;
+      v.alive = false;
+    }
+    const clearEv = stepCombatSimulation(combat, player, 0.02, 50, stats, false, undefined, playerLevel);
+    assert.equal(clearEv.gauntletCompleted, true);
+    assert.ok(clearEv.bannerText?.includes('DHAKA SAVED — GAUNTLET COMPLETE!'));
+    assert.equal(clearEv.defeatedBossIdsThisStep.length, 10);
+    assert.equal(combat.isFinalAllTenWave, false);
+    assert.equal(combat.gauntletStage, 1, 'Gauntlet must reset to Stage 1 (Mysterio) after Stage 11 clear');
+    assert.equal(combat.gauntletCycle, 2, 'Gauntlet cycle must increment to 2');
+    assert.equal(combat.battleworldActive, false);
+  }
+});
+
+test('Stage 11 Final All-10 Wave distributes bosses across 55-95m 360° ring, caps summons <= 3, and cleans Battleworld when God Emperor Doom falls', () => {
+  const combat = createCombatSimState(14);
+  const player = createInitialPlayerState({ x: 50, y: 0, z: 50 }, 0, 2800, 350);
+  const stats = getAbilityStats(DEFAULT_ABILITIES);
+
+  spawnFinalGauntletWave(combat, 50, 1, player.pos, player.yaw);
+  assert.equal(combat.villains.length, 10);
+  assert.equal(combat.battleworldActive, true);
+
+  // Verify 55-95m perimeter ring around Spider-Man
+  for (const v of combat.villains) {
+    const dist = Math.hypot(v.pos.x - player.pos.x, v.pos.z - player.pos.z);
+    assert.ok(
+      dist >= 54 && dist <= 96,
+      `${v.name} spawn radius ${dist.toFixed(1)}m outside 55-95m ring`,
+    );
+  }
+
+  // Focused boss helper returns a live boss
+  const focused = getFocusedBossEntity(combat, player.pos);
+  assert.ok(focused !== null && focused.alive);
+
+  // Step 180 ticks to stress summon & projectile caps
+  for (let i = 0; i < 180; i++) {
+    stepCombatSimulation(combat, player, 0.02, i * 0.02, stats, false, undefined, 50);
+    const activeSummons = combat.villains.filter((v) => v.alive && (v.isMinion || v.isDecoy)).length;
+    assert.ok(
+      activeSummons <= MAX_ACTIVE_SUMMONS_FINAL_WAVE,
+      `Stage 11 summons exceeded cap (${MAX_ACTIVE_SUMMONS_FINAL_WAVE}): got ${activeSummons}`,
+    );
+    assert.ok(combat.projectiles.length <= MAX_ACTIVE_PROJECTILES);
+    player.hp = 350;
+  }
+
+  // Defeating ONLY God Emperor Doom immediately reverts Battleworld while other 9 bosses fight on
+  const ged = combat.villains.find((v) => v.bossId === 'god-emperor-doom' && !v.isMinion)!;
+  ged.forceFieldHp = 0;
+  ged.hp = 0;
+  ged.alive = false;
+  const ev = stepCombatSimulation(combat, player, 0.02, 10, stats, false, undefined, 50);
+  assert.equal(ev.battleworldChanged, true);
+  assert.equal(combat.battleworldActive, false);
+  assert.equal(combat.isFinalAllTenWave, true, 'Final wave continues while 9 other bosses remain');
+});
+
+test('Strict Teleportation Whitelist: non-teleporter bosses NEVER teleport even when Spider-Man is 140m away', () => {
+  const nonTeleporters = BOSS_ROSTER.filter((b) => !canBossTeleport(b.id));
+  assert.equal(nonTeleporters.length, 7);
+
+  const stats = getAbilityStats(DEFAULT_ABILITIES);
+  for (const boss of nonTeleporters) {
+    const combat = createCombatSimState(14);
+    const player = createInitialPlayerState({ x: 0, y: 0, z: 0 }, 0, 2800, 350);
+    spawnBossEncounter(combat, boss.id, 35, 1, player.pos, player.yaw);
+    const entity = combat.villains[0];
+    assert.equal(entity.canTeleport, false, `${boss.name} must have canTeleport=false`);
+
+    // Move Spider-Man 140m away (well beyond old 95m leash-teleport threshold)
+    player.pos = { x: entity.pos.x + 140, y: 12, z: entity.pos.z };
+    let prevX = entity.pos.x;
+    let prevZ = entity.pos.z;
+
+    for (let i = 0; i < 80; i++) {
+      const ev = stepCombatSimulation(combat, player, 0.02, i * 0.02, stats, false, undefined, 35);
+      assert.equal(
+        ev.blinkCount,
+        0,
+        `${boss.name} triggered blinkCount=${ev.blinkCount} despite teleport ban`,
+      );
+      const stepDist = Math.hypot(entity.pos.x - prevX, entity.pos.z - prevZ);
+      assert.ok(
+        stepDist < 12,
+        `${boss.name} jumped ${stepDist.toFixed(1)}m in 0.02s — illegal teleport detected!`,
+      );
+      prevX = entity.pos.x;
+      prevZ = entity.pos.z;
+      player.hp = 350;
+    }
+  }
+});
+

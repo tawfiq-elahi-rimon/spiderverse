@@ -3,10 +3,15 @@ import type { AbilityStats } from '../progression';
 import type { BossId, BuildingBox, PlayerSimState, Vec3 } from '../types';
 import type { WitchVariant } from '../villainModels';
 import {
+  BOSS_ROSTER,
+  GAUNTLET_FINAL_STAGE,
+  GAUNTLET_SOLO_STAGES,
+  MAX_ACTIVE_SUMMONS_FINAL_WAVE,
   MAX_ACTIVE_SUMMONS_PER_BOSS,
+  canBossTeleport,
   computeScaledBossStats,
   getBossById,
-  getRecommendedBossForLevel,
+  getBossForGauntletStage,
 } from './villainRegistry';
 import {
   pushProjectile,
@@ -26,9 +31,14 @@ import type {
 
 const AIR_ENGAGE_ALTITUDE_M = 10.5;
 
-export function createCombatSimState(initialSpawnDelaySec = 18): CombatSimState {
+export function createCombatSimState(initialSpawnDelaySec = 14): CombatSimState {
   return {
     wave: 0,
+    gauntletStage: 1,
+    gauntletCycle: 1,
+    isFinalAllTenWave: false,
+    totalBossesInEncounter: 0,
+    focusedBossEntityId: null,
     active: false,
     activeBossId: null,
     activeBossTier: 0,
@@ -160,7 +170,10 @@ function spawnSummonEntity(
     angle?: number;
   },
 ): VillainSimState | null {
-  if (kind !== 'witch' && countActiveSummons(combat) >= MAX_ACTIVE_SUMMONS_PER_BOSS) {
+  const summonCap = combat.isFinalAllTenWave
+    ? MAX_ACTIVE_SUMMONS_FINAL_WAVE
+    : MAX_ACTIVE_SUMMONS_PER_BOSS;
+  if (kind !== 'witch' && countActiveSummons(combat) >= summonCap) {
     return null;
   }
 
@@ -247,9 +260,173 @@ function spawnSummonEntity(
   return entity;
 }
 
+function createMainBossEntity(
+  combat: CombatSimState,
+  bossId: BossId,
+  playerLevel: number,
+  safeWave: number,
+  isFinalWave: boolean,
+  spawnPos: Vec3,
+  playerPos: Vec3,
+  startGrounded: boolean,
+  opts?: {
+    idSuffix?: string;
+    homeOffsetAngle?: number;
+    staggerIndex?: number;
+  },
+): { entity: VillainSimState; coinReward: number; xpReward: number } {
+  const def = getBossById(bossId);
+  const scaled = computeScaledBossStats(bossId, playerLevel, safeWave, isFinalWave);
+  const stagger = opts?.staggerIndex ?? 0;
+
+  const displayName =
+    isFinalWave || safeWave === 1
+      ? def.name.toUpperCase()
+      : `${def.name.toUpperCase()} (W${safeWave})`;
+
+  const entity: VillainSimState = {
+    id: `boss-${def.id}-${opts?.idSuffix ?? `w${safeWave}`}`,
+    kind: 'doom',
+    bossId: def.id,
+    tier: def.tier,
+    difficulty: def.difficulty,
+    name: displayName,
+    color: def.accentColor,
+    energyColor: def.energyColor,
+    locomotion: def.locomotion,
+    canFly: def.flight.canFly,
+    canSuperJump: def.flight.canSuperJump,
+    // STRICT TELEPORT WHITELIST: ONLY Scarlet Witch, Doctor Doom, and God Emperor Doom
+    canTeleport: canBossTeleport(def.id),
+    scale: def.scale,
+    walkSpeed: def.flight.walkSpeed,
+    airSpeed: def.flight.airSpeed,
+    airAccel: def.flight.airAccel,
+    minHoverAlt: def.flight.minHoverAlt,
+    maxHoverAlt: def.flight.maxHoverAlt,
+    preferredRangeM: def.flight.preferredRangeM,
+    defense: scaled.defense,
+    webResist: def.webResist,
+    primaryDmg: scaled.primaryDmg,
+    secondaryDmg: scaled.secondaryDmg,
+    specialDmg: scaled.specialDmg,
+    ultimateDmg: scaled.ultimateDmg,
+    lightDmg: scaled.lightDmg,
+    heavyDmg: scaled.heavyDmg,
+    ultDmg: scaled.ultDmg,
+    usesGliderWhenAirborne: Boolean(def.usesGliderWhenAirborne),
+    canBallisticLeap: Boolean(def.canBallisticLeap),
+    canSpawnDecoys: Boolean(def.canSpawnDecoys),
+    isDecoy: false,
+    isMinion: false,
+    isGrounded: startGrounded,
+    stridePhase: 0,
+    leapAirborne: false,
+    pos: { ...spawnPos },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: Math.atan2(playerPos.x - spawnPos.x, playerPos.z - spawnPos.z),
+    hp: scaled.maxHp,
+    maxHp: scaled.maxHp,
+    aiState: startGrounded ? 'ground-stalk' : 'hover-strafe',
+    aiTimer: isFinalWave ? 1.0 + stagger * 0.25 : 1.2,
+    lastAttackState: 'charge-ultimate',
+    attackChargeNorm: 0,
+    attackFired: false,
+    activeAttackLabel: null,
+    webbedTimer: 0,
+    hitFlashTimer: 0,
+    alive: true,
+    deathRecorded: false,
+    strafeDir: stagger % 2 === 0 ? 1 : -1,
+    hoverPhase: stagger * 0.7,
+    homeOffsetAngle: opts?.homeOffsetAngle ?? 0,
+    cooldowns: isFinalWave
+      ? {
+          primary: 1.0 + stagger * 0.55,
+          secondary: 3.5 + stagger * 0.9,
+          special: 7.2 + stagger * 1.35,
+          ultimate: 12.0 + stagger * 2.0,
+        }
+      : {
+          primary: 0.6,
+          secondary: 2.2,
+          special: 4.5,
+          ultimate: 8.5,
+        },
+    rage: def.hasRageMeter ? 15 : 0,
+    enraged: false,
+    forceFieldHp: 0,
+    forceFieldMaxHp: def.hasForceField ? Math.round(scaled.maxHp * 0.16) : 0,
+    forceFieldTimer: 0,
+    counterStanceTimer: 0,
+    bodyTransferUsed: false,
+    recentPlayerMeleeHits: 0,
+    recentPlayerWebHits: 0,
+    adaptiveCounterMode: 'none',
+    techMagicPhase: 'magic',
+    repairInterrupted: false,
+    summonLifetime: 99999,
+    subStepTimer: 0,
+    subStepCount: 0,
+    chargeDirX: 0,
+    chargeDirZ: 1,
+    webBreakTimer: 0,
+    ambushTelegraphTimer: 0,
+    smokeConcealTimer: 0,
+  };
+
+  void combat;
+  return { entity, coinReward: scaled.coinReward, xpReward: scaled.xpReward };
+}
+
 /**
- * Spawns any of the 10 Dhaka Supervillain Bosses with authentic stats, flight/ground profile,
- * Battleworld environment (for God Emperor Doom), and Wave 2+ Latverian Witches (for Dr. Doom).
+ * Returns the focused main boss entity for top-center HUD display:
+ * - Stages 1-10: the active solo boss
+ * - Stage 11 (All-10): prefers the last boss damaged by Spider-Man if alive & close, otherwise the nearest alive boss.
+ */
+export function getFocusedBossEntity(
+  combat: CombatSimState,
+  playerPos: Vec3,
+): VillainSimState | null {
+  let focused: VillainSimState | null = null;
+  if (combat.focusedBossEntityId) {
+    const candidate = combat.villains.find(
+      (v) => v.alive && v.kind === 'doom' && !v.isDecoy && v.id === combat.focusedBossEntityId,
+    );
+    if (candidate) {
+      focused = candidate;
+    }
+  }
+  if (focused && !combat.isFinalAllTenWave) return focused;
+
+  let nearest: VillainSimState | null = null;
+  let nearestDist = Infinity;
+  for (let i = 0; i < combat.villains.length; i++) {
+    const v = combat.villains[i];
+    if (!v.alive || v.kind !== 'doom' || v.isDecoy) continue;
+    const d = Math.hypot(v.pos.x - playerPos.x, v.pos.y - playerPos.y, v.pos.z - playerPos.z);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = v;
+    }
+  }
+
+  // Keep player's recently-hit target focused while within 48m; otherwise focus nearest approaching boss
+  if (focused && nearest) {
+    const focusedDist = Math.hypot(
+      focused.pos.x - playerPos.x,
+      focused.pos.y - playerPos.y,
+      focused.pos.z - playerPos.z,
+    );
+    if (focusedDist <= 48) return focused;
+  }
+  return nearest ?? focused;
+}
+
+/**
+ * Spawns any of the 10 Dhaka Supervillain Bosses in Stages 1–10 with player-level-scaled stats,
+ * strict flight/ground/teleport profile, Battleworld environment (for God Emperor Doom),
+ * and Wave 2+ Latverian Witches (for Dr. Doom).
  */
 export function spawnBossEncounter(
   combat: CombatSimState,
@@ -262,19 +439,19 @@ export function spawnBossEncounter(
 ): void {
   const safeWave = Math.max(1, Math.floor(wave));
   const def = getBossById(bossId);
-  const scaled = computeScaledBossStats(bossId, playerLevel, safeWave);
 
   clearBattleworld(combat);
 
   combat.wave = safeWave;
+  combat.gauntletStage = def.tier;
+  combat.isFinalAllTenWave = false;
+  combat.totalBossesInEncounter = 1;
   combat.active = true;
   combat.activeBossId = def.id;
   combat.activeBossTier = def.tier;
   combat.activeBossDifficulty = def.difficulty;
   combat.activeBossName = def.name.toUpperCase();
   combat.activeBossAccent = def.accentColor;
-  combat.activeRewardCoins = scaled.coinReward;
-  combat.activeRewardXp = scaled.xpReward;
   combat.villains = [];
   combat.projectiles = [];
   combat.blinkEvents = [];
@@ -320,94 +497,24 @@ export function spawnBossEncounter(
   );
   const playerHighAboveSurface = playerPos.y - playerSurfaceY > AIR_ENGAGE_ALTITUDE_M;
   const startGrounded = !def.flight.canFly || !playerHighAboveSurface;
-  const baseY = startGrounded ? surfaceY : Math.max(playerPos.y + 4.0, surfaceY + def.flight.minHoverAlt);
+  const baseY = startGrounded
+    ? surfaceY
+    : Math.max(playerPos.y + 4.0, surfaceY + def.flight.minHoverAlt);
 
-  const displayName =
-    safeWave === 1 ? def.name.toUpperCase() : `${def.name.toUpperCase()} (W${safeWave})`;
-
-  const bossEntity: VillainSimState = {
-    id: `boss-${def.id}-w${safeWave}`,
-    kind: 'doom',
-    bossId: def.id,
-    tier: def.tier,
-    difficulty: def.difficulty,
-    name: displayName,
-    color: def.accentColor,
-    energyColor: def.energyColor,
-    locomotion: def.locomotion,
-    canFly: def.flight.canFly,
-    canSuperJump: def.flight.canSuperJump,
-    canTeleport: def.flight.canTeleport,
-    scale: def.scale,
-    walkSpeed: def.flight.walkSpeed,
-    airSpeed: def.flight.airSpeed,
-    airAccel: def.flight.airAccel,
-    minHoverAlt: def.flight.minHoverAlt,
-    maxHoverAlt: def.flight.maxHoverAlt,
-    preferredRangeM: def.flight.preferredRangeM,
-    defense: scaled.defense,
-    webResist: def.webResist,
-    primaryDmg: scaled.primaryDmg,
-    secondaryDmg: scaled.secondaryDmg,
-    specialDmg: scaled.specialDmg,
-    ultimateDmg: scaled.ultimateDmg,
-    lightDmg: scaled.lightDmg,
-    heavyDmg: scaled.heavyDmg,
-    ultDmg: scaled.ultDmg,
-    usesGliderWhenAirborne: Boolean(def.usesGliderWhenAirborne),
-    canBallisticLeap: Boolean(def.canBallisticLeap),
-    canSpawnDecoys: Boolean(def.canSpawnDecoys),
-    isDecoy: false,
-    isMinion: false,
-    isGrounded: startGrounded,
-    stridePhase: 0,
-    leapAirborne: false,
-    pos: { x: baseX, y: baseY, z: baseZ },
-    vel: { x: 0, y: 0, z: 0 },
-    yaw: Math.atan2(playerPos.x - baseX, playerPos.z - baseZ),
-    hp: scaled.maxHp,
-    maxHp: scaled.maxHp,
-    aiState: startGrounded ? 'ground-stalk' : 'hover-strafe',
-    aiTimer: 1.2,
-    lastAttackState: 'charge-ultimate',
-    attackChargeNorm: 0,
-    attackFired: false,
-    activeAttackLabel: null,
-    webbedTimer: 0,
-    hitFlashTimer: 0,
-    alive: true,
-    strafeDir: 1,
-    hoverPhase: 0,
-    homeOffsetAngle: 0,
-    cooldowns: {
-      primary: 0.6,
-      secondary: 2.2,
-      special: 4.5,
-      ultimate: 8.5,
-    },
-    rage: def.hasRageMeter ? 15 : 0,
-    enraged: false,
-    forceFieldHp: 0,
-    forceFieldMaxHp: def.hasForceField ? Math.round(scaled.maxHp * 0.16) : 0,
-    forceFieldTimer: 0,
-    counterStanceTimer: 0,
-    bodyTransferUsed: false,
-    recentPlayerMeleeHits: 0,
-    recentPlayerWebHits: 0,
-    adaptiveCounterMode: 'none',
-    techMagicPhase: 'magic',
-    repairInterrupted: false,
-    summonLifetime: 99999,
-    subStepTimer: 0,
-    subStepCount: 0,
-    chargeDirX: 0,
-    chargeDirZ: 1,
-    webBreakTimer: 0,
-    ambushTelegraphTimer: 0,
-    smokeConcealTimer: 0,
-  };
-
-  combat.villains.push(bossEntity);
+  const built = createMainBossEntity(
+    combat,
+    def.id,
+    playerLevel,
+    safeWave,
+    false,
+    { x: baseX, y: baseY, z: baseZ },
+    playerPos,
+    startGrounded,
+  );
+  combat.activeRewardCoins = built.coinReward;
+  combat.activeRewardXp = built.xpReward;
+  combat.focusedBossEntityId = built.entity.id;
+  combat.villains.push(built.entity);
 
   // Preserve Doctor Doom's signature Wave 2+ 3 Latverian Witches coven!
   if (def.summonsWitchesOnWave2 && safeWave >= 2) {
@@ -424,15 +531,15 @@ export function spawnBossEncounter(
       { variant: 'violet', name: 'VIOLET WITCH', color: '#a855f7', offsetRight: 0, offsetBack: 11.0, offsetY: 5.2, angle: 0.15 },
       { variant: 'emerald', name: 'EMERALD WITCH', color: '#10b981', offsetRight: 11.5, offsetBack: 5.5, offsetY: 2.0, angle: 1.1 },
     ];
-    const witchHp = Math.round(160 + (safeWave - 2) * 55 + Math.max(0, playerLevel - 15) * 8);
-    const witchDmg = Math.round(24 + (safeWave - 2) * 4);
+    const witchHp = Math.round(160 + (safeWave - 2) * 55 + Math.max(0, playerLevel - 1) * 8);
+    const witchDmg = Math.round(24 + (safeWave - 2) * 4 + Math.min(28, Math.max(0, playerLevel - 1) * 0.28));
 
     for (let i = 0; i < witchSpecs.length; i++) {
       const spec = witchSpecs[i];
       const wx = baseX + rightX * spec.offsetRight + fwd.x * spec.offsetBack;
       const wz = baseZ + rightZ * spec.offsetRight + fwd.z * spec.offsetBack;
       const wy = Math.max(8.5, baseY + spec.offsetY);
-      spawnSummonEntity(combat, bossEntity, 'witch', {
+      spawnSummonEntity(combat, built.entity, 'witch', {
         name: spec.name,
         hp: witchHp,
         color: spec.color,
@@ -449,6 +556,138 @@ export function spawnBossEncounter(
       });
     }
   }
+}
+
+/**
+ * Stage 11 — FINAL ALL-OUT AMBUSH: Spawns ALL 10 Supervillains simultaneously distributed
+ * evenly across a 360° ring (55–95m radius) around Spider-Man with 60% individual HP,
+ * staggered cooldowns, and strict summon/projectile throttling for smooth 60 FPS!
+ */
+export function spawnFinalGauntletWave(
+  combat: CombatSimState,
+  playerLevel: number,
+  wave: number,
+  playerPos: Vec3,
+  playerYaw: number,
+  buildings?: BuildingBox[],
+): void {
+  const safeWave = Math.max(1, Math.floor(wave));
+  clearBattleworld(combat);
+
+  const center = { x: playerPos.x, y: Math.max(0, playerPos.y), z: playerPos.z };
+  const bw = buildBattleworldPlatforms(center);
+
+  combat.wave = safeWave;
+  combat.gauntletStage = GAUNTLET_FINAL_STAGE;
+  combat.isFinalAllTenWave = true;
+  combat.totalBossesInEncounter = BOSS_ROSTER.length;
+  combat.active = true;
+  combat.battleworldActive = true;
+  combat.battleworldCenter = center;
+  combat.battleworldPlatforms = bw.platforms;
+  combat.battleworldColliders = bw.colliders;
+  combat.villains = [];
+  combat.projectiles = [];
+  combat.blinkEvents = [];
+  combat.illusionFogTimer = 0;
+  combat.telekinesisActive = false;
+  combat.telekinesisTimer = 0;
+  combat.telekinesisCooldown = 5.5;
+  combat.telekinesisCasterId = null;
+  combat.playerSnareTimer = 0;
+
+  const safeLv = Math.max(1, Math.floor(playerLevel) || 1);
+  const rewardScale = 1 + Math.pow(Math.max(0, safeLv - 1) / 20, 0.8) * 0.35 + (combat.gauntletCycle - 1) * 0.25;
+  combat.activeRewardCoins = Math.round(3800 * rewardScale);
+  combat.activeRewardXp = Math.round(2800 * rewardScale);
+
+  const playerSurfaceY = resolveBossSurfaceY(
+    playerPos.x,
+    playerPos.z,
+    playerPos.y,
+    buildings,
+    combat.battleworldColliders,
+  );
+  const playerHighAboveSurface = playerPos.y - playerSurfaceY > AIR_ENGAGE_ALTITUDE_M;
+
+  for (let i = 0; i < BOSS_ROSTER.length; i++) {
+    const def = BOSS_ROSTER[i];
+    // Distribute all 10 villains evenly across a 360° ring at 58m / 74m / 90m (strictly 55-95m!)
+    const ringAngle = playerYaw + (i / BOSS_ROSTER.length) * Math.PI * 2 + 0.15;
+    const radius = 58 + (i % 3) * 16;
+    const sx = playerPos.x + Math.sin(ringAngle) * radius;
+    const sz = playerPos.z + Math.cos(ringAngle) * radius;
+    const surfaceY = resolveBossSurfaceY(
+      sx,
+      sz,
+      playerPos.y,
+      buildings,
+      combat.battleworldColliders,
+    );
+    const startGrounded = !def.flight.canFly || (!playerHighAboveSurface && i % 2 === 0);
+    const sy = startGrounded
+      ? surfaceY
+      : Math.max(playerPos.y + 5.0, surfaceY + def.flight.minHoverAlt);
+
+    const built = createMainBossEntity(
+      combat,
+      def.id,
+      safeLv,
+      safeWave,
+      true,
+      { x: sx, y: sy, z: sz },
+      playerPos,
+      startGrounded,
+      {
+        idSuffix: `final-c${combat.gauntletCycle}-${i}`,
+        homeOffsetAngle: (i / BOSS_ROSTER.length) * Math.PI * 2,
+        staggerIndex: i,
+      },
+    );
+    combat.villains.push(built.entity);
+  }
+
+  const focused = getFocusedBossEntity(combat, playerPos) ?? combat.villains[0];
+  combat.focusedBossEntityId = focused?.id ?? null;
+  combat.activeBossId = focused?.bossId ?? 'mysterio';
+  combat.activeBossTier = focused?.tier ?? 1;
+  combat.activeBossDifficulty = focused?.difficulty ?? 100;
+  combat.activeBossName = focused?.name ?? 'ALL 10 VILLAINS';
+  combat.activeBossAccent = '#f43f5e';
+  combat.bossStatusAlert = `FINAL GAUNTLET: ${BOSS_ROSTER.length} / ${BOSS_ROSTER.length} REMAINING`;
+}
+
+/**
+ * Spawns the next stage in the Universal Sequential Gauntlet (Stage 1..10 -> Stage 11 All-10 Finale).
+ */
+export function spawnNextGauntletStage(
+  combat: CombatSimState,
+  playerLevel: number,
+  playerPos: Vec3,
+  playerYaw: number,
+  buildings?: BuildingBox[],
+): { stage: number; isFinalWave: boolean; bossId: BossId; bannerText: string } {
+  const stage = Math.max(1, Math.min(GAUNTLET_FINAL_STAGE, Math.floor(combat.gauntletStage) || 1));
+  const nextWave = combat.wave + 1;
+
+  if (stage >= GAUNTLET_FINAL_STAGE) {
+    spawnFinalGauntletWave(combat, playerLevel, nextWave, playerPos, playerYaw, buildings);
+    return {
+      stage: GAUNTLET_FINAL_STAGE,
+      isFinalWave: true,
+      bossId: combat.activeBossId ?? 'god-emperor-doom',
+      bannerText: 'FINAL GAUNTLET: ALL 10 VILLAINS IN DHAKA!',
+    };
+  }
+
+  const def = getBossForGauntletStage(stage) ?? BOSS_ROSTER[0];
+  spawnBossEncounter(combat, def.id, playerLevel, nextWave, playerPos, playerYaw, buildings);
+  return {
+    stage: def.tier,
+    isFinalWave: false,
+    bossId: def.id,
+    bannerText: `STAGE ${def.tier}/${GAUNTLET_SOLO_STAGES}: ${def.name.toUpperCase()} IN DHAKA!`,
+  };
 }
 
 export function spawnBossWave(
@@ -511,6 +750,9 @@ export function performPlayerMeleeAttack(
   }
 
   if (!bestTarget) return empty;
+  if (bestTarget.kind === 'doom' && !bestTarget.isDecoy) {
+    combat.focusedBossEntityId = bestTarget.id;
+  }
 
   const nextStep = !player.grounded ? 4 : (combat.comboCount % 3) + 1;
   combat.comboCount = combat.comboResetTimer > 0 ? combat.comboCount + 1 : 1;
@@ -821,11 +1063,32 @@ function pickBossNextAction(
   }
 
   // Main 10-Boss Dedicated Attack Selection (4 Real Moves per Boss!)
+  // During Stage 11 (All-10 Simultaneous Wave), throttle cooldowns and cap simultaneous heavy windups
+  // to at most 2 bosses at once so combat stays intense, readable, fair, and 60 FPS!
+  const cdMult = combat.isFinalAllTenWave ? 1.65 : 1.0;
+  let activeHeavyCasters = 0;
+  if (combat.isFinalAllTenWave) {
+    for (let i = 0; i < combat.villains.length; i++) {
+      const other = combat.villains[i];
+      if (!other.alive || other.kind !== 'doom' || other.id === v.id) continue;
+      if (
+        other.aiState === 'charge-special' ||
+        other.aiState === 'charge-ultimate' ||
+        other.aiState === 'aerial-bombardment' ||
+        other.aiState === 'bull-rush' ||
+        other.aiState === 'telekinetic-lift'
+      ) {
+        activeHeavyCasters++;
+      }
+    }
+  }
+  const allowHeavyNow = !combat.isFinalAllTenWave || activeHeavyCasters < 2;
+
   if (isMovement) {
     // Priority 1: Ultimate when off cooldown (especially dramatic for Hulk at high Rage, Hela <40% HP, God Emperor Doom!)
     const rageReady = v.bossId !== 'world-breaker-hulk' || v.rage >= 60;
-    if (v.cooldowns.ultimate <= 0 && rageReady && seed < 0.65) {
-      v.cooldowns.ultimate = def.moves[3].cooldownSec;
+    if (allowHeavyNow && v.cooldowns.ultimate <= 0 && rageReady && seed < 0.65) {
+      v.cooldowns.ultimate = def.moves[3].cooldownSec * cdMult;
       if (v.bossId === 'green-goblin' && !wantGrounded) {
         return { state: 'aerial-bombardment', duration: 1.95, label: def.moves[3].name };
       }
@@ -836,8 +1099,8 @@ function pickBossNextAction(
     }
 
     // Priority 2: Special when off cooldown
-    if (v.cooldowns.special <= 0 && seed < 0.8) {
-      v.cooldowns.special = def.moves[2].cooldownSec;
+    if (allowHeavyNow && v.cooldowns.special <= 0 && seed < 0.8) {
+      v.cooldowns.special = def.moves[2].cooldownSec * cdMult;
       if (v.bossId === 'red-skull' && distToPlayer < 14) {
         return { state: 'counter-stance', duration: 1.65, label: def.moves[2].name };
       }
@@ -852,17 +1115,22 @@ function pickBossNextAction(
 
     // Priority 3: Secondary when off cooldown
     if (v.cooldowns.secondary <= 0) {
-      v.cooldowns.secondary = def.moves[1].cooldownSec;
+      v.cooldowns.secondary = def.moves[1].cooldownSec * cdMult;
       if (v.bossId === 'world-breaker-hulk' && distToPlayer > 10.5) {
         return { state: 'ballistic-leap', duration: 1.45, label: def.moves[1].name };
       }
       if (v.bossId === 'green-goblin' && !v.isGrounded) {
         return { state: 'glider-swoop', duration: 1.05, label: def.moves[1].name };
       }
-      if (v.bossId === 'scarlet-witch' && combat.telekinesisCooldown <= 0 && distToPlayer < 36) {
+      if (
+        allowHeavyNow &&
+        v.bossId === 'scarlet-witch' &&
+        combat.telekinesisCooldown <= 0 &&
+        distToPlayer < 36
+      ) {
         return { state: 'telekinetic-lift', duration: 2.15, label: def.moves[1].name };
       }
-      if (v.bossId === 'god-emperor-doom' && distToPlayer < 55) {
+      if (v.bossId === 'god-emperor-doom' && canBossTeleport(v.bossId) && distToPlayer < 55) {
         return { state: 'arcane-blink', duration: 0.78, label: def.moves[1].name };
       }
       if (
@@ -876,7 +1144,7 @@ function pickBossNextAction(
     }
 
     // Priority 4: Primary attack (always crisp & responsive!)
-    v.cooldowns.primary = def.moves[0].cooldownSec * (v.enraged ? 0.72 : 1.0);
+    v.cooldowns.primary = def.moves[0].cooldownSec * (v.enraged ? 0.72 : 1.0) * cdMult;
     if (
       (v.bossId === 'world-breaker-hulk' || v.bossId === 'thanos') &&
       distToPlayer < 10.0
@@ -887,21 +1155,22 @@ function pickBossNextAction(
   }
 
   // Post-attack movement / repositioning phase
-  if (v.canTeleport && seed < 0.28 && distToPlayer < 54) {
+  // STRICT TELEPORT WHITELIST: ONLY Scarlet Witch, Doctor Doom, and God Emperor Doom may blink!
+  if (canBossTeleport(v.bossId) && v.canTeleport && seed < 0.28 && distToPlayer < 54) {
     return { state: 'arcane-blink', duration: 0.45, label: null };
   }
   if (v.bossId === 'red-skull' && distToPlayer < 11 && seed < 0.55) {
     return { state: 'tactical-dodge', duration: 0.55, label: null };
   }
-  if (v.canSuperJump && distToPlayer > 17 && seed < 0.52) {
+  if (v.canSuperJump && distToPlayer > 17 && seed < 0.58) {
     return { state: 'ballistic-leap', duration: 1.45, label: 'Super Jump Slam' };
   }
   if (wantGrounded) {
-    return { state: 'ground-stalk', duration: v.canFly ? 1.5 : 1.7, label: null };
+    return { state: 'ground-stalk', duration: (v.canFly ? 1.5 : 1.7) * (combat.isFinalAllTenWave ? 1.25 : 1.0), label: null };
   }
   return {
     state: seed < 0.62 ? 'hover-strafe' : 'rooftop-flank',
-    duration: 1.75,
+    duration: 1.75 * (combat.isFinalAllTenWave ? 1.25 : 1.0),
     label: null,
   };
 }
@@ -1812,8 +2081,11 @@ export function stepCombatSimulation(
   const events: CombatStepEvents = {
     waveSpawned: null,
     bossSpawnedId: null,
+    finalWaveSpawned: false,
     waveCleared: null,
     bossDefeatedId: null,
+    defeatedBossIdsThisStep: [],
+    gauntletCompleted: false,
     villainsDefeatedThisStep: 0,
     playerDamageTaken: 0,
     playerDamageCause: null,
@@ -1897,26 +2169,23 @@ export function stepCombatSimulation(
     }
   }
 
-  // Progressive Free-Roam Boss Spawning aligned to Player Level
+  // Universal Sequential 10-Villain Gauntlet + Stage 11 Final All-10 Wave (identical order at LV 1, LV 50, LV 115+)
   if (!combat.active) {
     if (autoSpawnEnabled && player.hp > 0) {
       combat.nextSpawnTimer -= dt;
       if (combat.nextSpawnTimer <= 0) {
-        const nextWave = combat.wave + 1;
-        const recommended = getRecommendedBossForLevel(playerLevel);
-        spawnBossEncounter(
+        const spawned = spawnNextGauntletStage(
           combat,
-          recommended.id,
           playerLevel,
-          nextWave,
           player.pos,
           player.yaw,
           buildings,
         );
-        events.waveSpawned = nextWave;
-        events.bossSpawnedId = recommended.id;
+        events.waveSpawned = combat.wave;
+        events.bossSpawnedId = spawned.bossId;
+        events.finalWaveSpawned = spawned.isFinalWave;
         events.battleworldChanged = combat.battleworldActive;
-        events.bannerText = `TIER ${recommended.tier} THREAT: ${recommended.name.toUpperCase()} IN DHAKA!`;
+        events.bannerText = spawned.bannerText;
       }
     }
   }
@@ -1932,10 +2201,21 @@ export function stepCombatSimulation(
   const heroIsHighInAir = !player.grounded && playerHeightAboveGround > AIR_ENGAGE_ALTITUDE_M;
 
   let aliveRealVillains = 0;
+  let aliveMainBosses = 0;
 
   for (let i = 0; i < combat.villains.length; i++) {
     const v = combat.villains[i];
-    if (!v.alive) continue;
+    if (!v.alive) {
+      if (v.kind === 'doom' && !v.isDecoy && !v.deathRecorded) {
+        v.deathRecorded = true;
+        events.defeatedBossIdsThisStep.push(v.bossId);
+        events.villainsDefeatedThisStep += 1;
+        if (v.bossId === 'god-emperor-doom' && combat.battleworldActive) {
+          events.battleworldChanged = clearBattleworld(combat) || events.battleworldChanged;
+        }
+      }
+      continue;
+    }
 
     // Auto-expire temporary summoned minions/clones/drones
     if (v.isDecoy || v.isMinion) {
@@ -1949,6 +2229,7 @@ export function stepCombatSimulation(
 
     // Only real bosses & Wave 2 Latverian Witches gate encounter completion (drones/undead/doombots vanish when boss falls!)
     if (v.kind === 'doom' || v.kind === 'witch') aliveRealVillains++;
+    if (v.kind === 'doom' && !v.isDecoy) aliveMainBosses++;
 
     // Tick per-slot cooldowns & timers
     v.cooldowns.primary = Math.max(0, v.cooldowns.primary - dt);
@@ -1994,7 +2275,6 @@ export function stepCombatSimulation(
         v.webbedTimer = 0;
         liveDrone.alive = false;
         combat.blinkEvents.push({ pos: { ...v.pos }, color: '#ff2442' });
-        events.blinkCount++;
         combat.bossStatusAlert = 'ULTRON TRANSFERRED CONSCIOUSNESS INTO DRONE!';
         events.bannerText = 'ULTRON BODY TRANSFER — SECOND WIND!';
       }
@@ -2063,31 +2343,74 @@ export function stepCombatSimulation(
         ? false
         : !heroIsHighInAir;
 
-    // Long-distance catch-up if player swung >95m away
+    // Long-distance catch-up if player swung >95m away:
+    // STRICT TELEPORT WHITELIST: ONLY Scarlet Witch, Doctor Doom, and God Emperor Doom may blink-leash!
+    // The other 7 villains MUST NEVER teleport — they pursue strictly via flight, glider, running, or Hulk super-jump!
     if (horizDist > 95 && v.aiState !== 'staggered') {
-      const fwd = computeForwardDir(player.yaw);
-      const cosA = Math.cos(v.homeOffsetAngle);
-      const sinA = Math.sin(v.homeOffsetAngle);
-      const dirX = fwd.x * cosA - fwd.z * sinA;
-      const dirZ = fwd.x * sinA + fwd.z * cosA;
-      combat.blinkEvents.push({ pos: { ...v.pos }, color: v.energyColor });
-      v.pos.x = player.pos.x + dirX * 26;
-      v.pos.z = player.pos.z + dirZ * 26;
-      const nextSurf = resolveBossSurfaceY(
-        v.pos.x,
-        v.pos.z,
-        player.pos.y,
-        buildings,
-        combat.battleworldColliders,
-      );
-      v.pos.y = wantGrounded ? nextSurf : Math.max(player.pos.y + 5.5, nextSurf + v.minHoverAlt);
-      v.isGrounded = wantGrounded;
-      v.leapAirborne = false;
-      combat.blinkEvents.push({ pos: { ...v.pos }, color: v.energyColor });
-      events.blinkCount++;
-      v.aiState = wantGrounded ? 'ground-stalk' : 'hover-strafe';
-      v.aiTimer = 1.1;
-      continue;
+      if (canBossTeleport(v.bossId) && v.canTeleport) {
+        const fwd = computeForwardDir(player.yaw);
+        const cosA = Math.cos(v.homeOffsetAngle);
+        const sinA = Math.sin(v.homeOffsetAngle);
+        const dirX = fwd.x * cosA - fwd.z * sinA;
+        const dirZ = fwd.x * sinA + fwd.z * cosA;
+        combat.blinkEvents.push({ pos: { ...v.pos }, color: v.energyColor });
+        v.pos.x = player.pos.x + dirX * 26;
+        v.pos.z = player.pos.z + dirZ * 26;
+        const nextSurf = resolveBossSurfaceY(
+          v.pos.x,
+          v.pos.z,
+          player.pos.y,
+          buildings,
+          combat.battleworldColliders,
+        );
+        v.pos.y = wantGrounded ? nextSurf : Math.max(player.pos.y + 5.5, nextSurf + v.minHoverAlt);
+        v.isGrounded = wantGrounded;
+        v.leapAirborne = false;
+        combat.blinkEvents.push({ pos: { ...v.pos }, color: v.energyColor });
+        events.blinkCount++;
+        v.aiState = wantGrounded ? 'ground-stalk' : 'hover-strafe';
+        v.aiTimer = 1.1;
+        continue;
+      }
+
+      // Authentic non-teleporting pursuit for Mysterio, Green Goblin, Red Skull, Ultron, Hela, Hulk, Thanos:
+      if (v.canFly) {
+        v.isGrounded = false;
+        const chaseSpd = Math.max(24, v.airSpeed * 1.95);
+        const chaseAlt = Math.max(player.pos.y + 7.5, surfaceY + Math.max(8, v.minHoverAlt));
+        v.vel.x = toPlayerX * chaseSpd;
+        v.vel.z = toPlayerZ * chaseSpd;
+        v.vel.y = (chaseAlt - v.pos.y) * 2.4;
+        v.pos.x += v.vel.x * dt;
+        v.pos.y = Math.max(surfaceY + 2.2, v.pos.y + v.vel.y * dt);
+        v.pos.z += v.vel.z * dt;
+        v.aiState = 'hover-strafe';
+        v.aiTimer = Math.max(v.aiTimer, 0.5);
+        continue;
+      } else if (v.canSuperJump && v.aiState !== 'ballistic-leap') {
+        v.aiState = 'ballistic-leap';
+        v.aiTimer = 1.48;
+        v.attackFired = false;
+        v.leapAirborne = false;
+      } else if (!v.canSuperJump) {
+        const sprintSpd = v.walkSpeed * 1.85;
+        v.vel.x = toPlayerX * sprintSpd;
+        v.vel.z = toPlayerZ * sprintSpd;
+        v.pos.x += v.vel.x * dt;
+        v.pos.z += v.vel.z * dt;
+        v.pos.y = resolveBossSurfaceY(
+          v.pos.x,
+          v.pos.z,
+          v.pos.y,
+          buildings,
+          combat.battleworldColliders,
+        );
+        v.isGrounded = true;
+        v.stridePhase += dt * sprintSpd * 1.5;
+        v.aiState = 'ground-stalk';
+        v.aiTimer = Math.max(v.aiTimer, 0.5);
+        continue;
+      }
     }
 
     const idealHoverY =
@@ -2419,7 +2742,12 @@ export function stepCombatSimulation(
         }
       }
     } else if (v.aiState === 'arcane-blink') {
-      // Teleport strictly restricted to Doctor Doom, God Emperor Doom, and Scarlet Witch!
+      // STRICT TELEPORT WHITELIST: ONLY Doctor Doom, God Emperor Doom, and Scarlet Witch may ever blink!
+      if (!canBossTeleport(v.bossId) || !v.canTeleport) {
+        v.aiState = wantGrounded ? 'ground-stalk' : 'hover-strafe';
+        v.aiTimer = 0.8;
+        continue;
+      }
       v.attackChargeNorm = 0.65;
       if (!v.attackFired && v.aiTimer <= 0.34) {
         v.attackFired = true;
@@ -2565,13 +2893,32 @@ export function stepCombatSimulation(
   // Step all active pooled projectiles (<= 40)
   stepProjectiles(combat, player, dt, abilityStats, events, buildings);
 
+  // Sync Stage 11 focused boss & live remaining count for clean HUD readability
+  if (combat.active && combat.isFinalAllTenWave && aliveMainBosses > 0) {
+    const focused = getFocusedBossEntity(combat, player.pos);
+    if (focused) {
+      combat.focusedBossEntityId = focused.id;
+      combat.activeBossId = focused.bossId;
+      combat.activeBossTier = focused.tier;
+      combat.activeBossDifficulty = focused.difficulty;
+      combat.activeBossName = focused.name;
+      combat.activeBossAccent = focused.color;
+    }
+    combat.bossStatusAlert = `FINAL GAUNTLET: ${aliveMainBosses} / ${combat.totalBossesInEncounter} REMAINING`;
+  }
+
   // Check encounter victory — automatically cleans up summons, decoys, & restores normal Dhaka from Battleworld!
   if (combat.active && aliveRealVillains === 0) {
     const clearedWave = combat.wave;
-    const defeatedBossId = combat.activeBossId;
+    const wasFinalWave = combat.isFinalAllTenWave;
+    const clearedStage = combat.gauntletStage;
+    const defeatedBossId = wasFinalWave ? null : combat.activeBossId;
     const defeatedBossName = combat.activeBossName || 'BOSS';
     const bwChanged = clearBattleworld(combat);
     combat.active = false;
+    combat.isFinalAllTenWave = false;
+    combat.totalBossesInEncounter = 0;
+    combat.focusedBossEntityId = null;
     combat.wavesCleared += 1;
     combat.villains = [];
     combat.projectiles = [];
@@ -2580,13 +2927,31 @@ export function stepCombatSimulation(
     combat.telekinesisCasterId = null;
     combat.playerSnareTimer = 0;
     combat.bossStatusAlert = null;
-    combat.nextSpawnTimer = 30;
+
     events.waveCleared = clearedWave;
     events.bossDefeatedId = defeatedBossId;
-    events.battleworldChanged = bwChanged;
+    events.battleworldChanged = events.battleworldChanged || bwChanged;
     events.coinsRewarded = combat.activeRewardCoins || 190;
     events.xpRewarded = combat.activeRewardXp || 160;
-    events.bannerText = `${defeatedBossName} DEFEATED! +${events.coinsRewarded} COINS`;
+
+    if (wasFinalWave) {
+      // Stage 11 All-10 Victory -> big celebration, reset gauntlet cleanly to Stage 1 (Mysterio)!
+      combat.gauntletStage = 1;
+      combat.gauntletCycle += 1;
+      combat.nextSpawnTimer = 18;
+      events.gauntletCompleted = true;
+      events.bannerText = 'DHAKA SAVED — GAUNTLET COMPLETE!';
+    } else {
+      // Stages 1..10 Victory -> advance to next sequential stage (Stage 10 -> Stage 11 All-10)
+      const nextStage = Math.min(GAUNTLET_FINAL_STAGE, Math.max(1, clearedStage) + 1);
+      combat.gauntletStage = nextStage;
+      // Natural breathing pause: ~12s before Stage 11 All-10 Finale, 14–18s between solo Stages 1–10
+      combat.nextSpawnTimer =
+        nextStage === GAUNTLET_FINAL_STAGE
+          ? 12
+          : Number((14 + ((clearedStage * 1.7) % 4)).toFixed(1));
+      events.bannerText = `${defeatedBossName} DEFEATED! +${events.coinsRewarded} COINS`;
+    }
   }
 
   return events;

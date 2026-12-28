@@ -29,9 +29,12 @@ export {
   buildBattleworldPlatforms,
   createCombatSimState,
   firePlayerWebBlast,
+  getFocusedBossEntity,
   performPlayerMeleeAttack,
   spawnBossEncounter,
   spawnBossWave,
+  spawnFinalGauntletWave,
+  spawnNextGauntletStage,
   stepCombatSimulation,
 } from './villains/villainAI';
 
