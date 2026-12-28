@@ -64,6 +64,11 @@ import {
   upgradeAbility as applyUpgradeAbility,
 } from './progression';
 import {
+  createPlanarWaterSystem,
+  type PlanarWaterStats,
+  type PlanarWaterSystem,
+} from './planarWater';
+import {
   applyShadowQualityToLight,
   computeShadowDiscState,
   computeTexelSnappedShadowPose,
@@ -149,6 +154,7 @@ export class SwingverseEngine {
   private chunkStreamer: ChunkStreamer;
   private atmosphereMode: 'normal' | 'battleworld' | 'illusion' = 'normal';
   private cityVisuals: CityVisuals;
+  private planarWater: PlanarWaterSystem;
   private traffic: DhakaTrafficSystem;
   private aviation: Aviation;
   private airfieldBounds = new THREE.Box3();
@@ -328,6 +334,17 @@ export class SwingverseEngine {
     this.chunkStreamer = new ChunkStreamer(this.cityVisuals.chunks);
     this.cityVisuals.setUnlockedRadius(this.unlockedRadiusM, this.playerProgress.level);
     this.scene.add(this.cityVisuals.group);
+
+    // Real-Time Fresnel Planar Mirror Reflection Water on Agargaon Lake (strict 750m + frustum + High quality gated)
+    const supportsHalfFloat =
+      this.renderer.capabilities.isWebGL2 &&
+      Boolean(this.renderer.extensions.has('EXT_color_buffer_float'));
+    this.planarWater = createPlanarWaterSystem(
+      this.cityVisuals.pbr.waterNormal,
+      this.isSoftwareGl,
+      supportsHalfFloat,
+    );
+    this.scene.add(this.planarWater.mesh);
 
     // Lively Bangladeshi Street Traffic along Begum Rokeya Sarani
     this.traffic = createDhakaTrafficSystem(this.cityVisuals.pbr);
@@ -867,6 +884,7 @@ export class SwingverseEngine {
 
     this.skyEnv.applyGraphicsConfig(cfg, cameraFar, this.scene);
     this.cityVisuals.applyGraphicsConfig(cfg);
+    this.planarWater.applyGraphicsConfig(cfg);
     this.aviation.applyGraphicsConfig(cfg);
     this.traffic.setQuality(quality);
     this.applyHorizonFog();
@@ -886,6 +904,10 @@ export class SwingverseEngine {
 
   public getStreamingStats(): StreamingStats {
     return this.chunkStreamer.getStats();
+  }
+
+  public getPlanarWaterStats(): PlanarWaterStats {
+    return this.planarWater.getStats();
   }
 
   private updateChunkStreaming(): void {
@@ -1068,6 +1090,14 @@ export class SwingverseEngine {
 
     this.cityVisuals.applyLightingMood(preset);
     this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
+    const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+    this.planarWater.applySkyMode(
+      skyId,
+      this._sunDir,
+      this.skyEnv.getFogColorHex(),
+      fogRange.near,
+      fogRange.far,
+    );
   }
 
   /**
@@ -1100,6 +1130,14 @@ export class SwingverseEngine {
       this.rimLight.color.setHex(0xfde047);
       this.rimLight.intensity = 1.0;
       this.syncSunLightDirection();
+      const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+      this.planarWater.applySkyMode(
+        'battleworld',
+        this._sunDir,
+        this.skyEnv.getFogColorHex(),
+        fogRange.near,
+        fogRange.far,
+      );
     } else if (desiredMode === 'illusion') {
       this.applyHorizonFog();
       this.rimLight.color.setHex(0x22ff99);
@@ -2432,6 +2470,24 @@ export class SwingverseEngine {
       this.audio.updateAviation(Infinity, Infinity, 0, false, false);
     }
 
+    // Update animated water ripples & run 750m + frustum + High-quality gated planar mirror reflection pass
+    const activeFog = this.scene.fog instanceof THREE.Fog ? this.scene.fog : null;
+    const waterFogHex = this.atmosphereMode === 'illusion' ? '#0b4f3a' : this.skyEnv.getFogColorHex();
+    this.planarWater.update(
+      dt,
+      this._sunDir,
+      waterFogHex,
+      activeFog ? activeFog.near : 400,
+      activeFog ? activeFog.far : 1100,
+    );
+    this.planarWater.renderReflection(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.chunkStreamer.frustum,
+      this.skyEnv.dome,
+    );
+
     this.renderer.render(this.scene, this.camera);
 
     if (this.isSoftwareGl) {
@@ -2461,6 +2517,7 @@ export class SwingverseEngine {
 
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
+    this.planarWater.dispose();
     this.traffic.dispose();
     this.aviation.dispose();
     this.combatVisuals.dispose();

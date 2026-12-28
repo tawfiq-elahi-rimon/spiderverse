@@ -732,22 +732,6 @@ export function buildCityScene(
     parkGrassNormal,
   );
   const lakeBedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0b2a34, roughness: 0.95, envMapIntensity: 0.1 }));
-  const lakeWaterMat = bindNormal(
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x1d849c,
-        normalMap: pbr.waterNormal,
-        normalScale: new THREE.Vector2(0.35, 0.35),
-        roughness: 0.18,
-        metalness: 0.35,
-        envMapIntensity: 1.2,
-        transparent: true,
-        opacity: 0.82,
-        side: THREE.DoubleSide,
-      }),
-    ),
-    pbr.waterNormal,
-  );
 
   const lakeChunk = getOrCreateChunk(AGARGAON_LAKE.centerX, AGARGAON_LAKE.centerZ);
   expandChunkBounds(
@@ -780,14 +764,7 @@ export function buildCityScene(
   lakeBed.position.set(AGARGAON_LAKE.centerX, -6.5, AGARGAON_LAKE.centerZ);
   lakeChunk.group.add(lakeBed);
 
-  const lakeWater = new THREE.Mesh(
-    trackGeo(new THREE.CircleGeometry(AGARGAON_LAKE.radiusX, 42)),
-    lakeWaterMat,
-  );
-  lakeWater.rotation.x = -Math.PI / 2;
-  lakeWater.scale.set(1, AGARGAON_LAKE.radiusZ / AGARGAON_LAKE.radiusX, 1);
-  lakeWater.position.set(AGARGAON_LAKE.centerX, 0.08, AGARGAON_LAKE.centerZ);
-  lakeChunk.group.add(lakeWater);
+  // Note: Agargaon Lake's real-time Fresnel planar reflection water surface is owned by PlanarWaterSystem in SwingverseEngine.ts
 
   // Old Tejgaon Airport Concrete Runway Strip (chunked with full runway bounds)
   const airfieldChunk = getOrCreateChunk(TEJGAON_RUNWAY.centerX, TEJGAON_RUNWAY.centerZ);
@@ -2684,10 +2661,6 @@ export function buildCityScene(
         contactAoMeshes[i].visible = cfg.enableContactAO;
       }
     }
-
-    // Planar water reflection sheen scales with preset without breaking underwater visibility
-    lakeWaterMat.roughness = cfg.enablePlanarReflections ? 0.16 : 0.34;
-    lakeWaterMat.metalness = cfg.enablePlanarReflections ? 0.38 : 0.12;
   };
 
   return {
