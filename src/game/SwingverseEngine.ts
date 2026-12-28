@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  createAAAParticleSystem,
+  type AAAParticleSystem,
+  type ParticlePoolStats,
+} from './aaaParticles';
 import { runwayToWorld } from './airfield';
 import { SwingAudio } from './audio';
 import { createAviation, type Aviation } from './aviation';
@@ -37,6 +42,7 @@ import {
   generateCityBuildings,
   getCorridorCenterX,
   getDhakaNeighborhoodName,
+  isInsideWater,
   loadBestTimes,
   saveBestTime,
   worldToLatLng,
@@ -104,19 +110,6 @@ import type {
   SkinId,
   SkyPresetId,
 } from './types';
-
-interface ParticleSlot {
-  active: boolean;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  maxLife: number;
-  scale: number;
-}
 
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
@@ -188,10 +181,9 @@ export class SwingverseEngine {
   private checkpointCleanup: (() => void) | null = null;
   private checkpointGroups: THREE.Group[] = [];
 
-  // Pooled particle InstancedMesh (zero GC)
-  private particleMesh: THREE.InstancedMesh;
-  private particles: ParticleSlot[] = [];
-  private particleCursor = 0;
+  // Unified pooled AAA soft-sprite particle system (zero GC, zero extra lights)
+  private aaaParticles: AAAParticleSystem;
+  private airbornePeakY = 0;
 
   // Audio
   public audio: SwingAudio;
@@ -264,8 +256,6 @@ export class SwingverseEngine {
   private readonly _v2 = new THREE.Vector3();
   private readonly _v3 = new THREE.Vector3();
   private readonly _up = new THREE.Vector3(0, 1, 0);
-  private readonly _dummy = new THREE.Object3D();
-  private readonly _zeroScale = new THREE.Matrix4().makeScale(0, 0, 0);
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
@@ -355,8 +345,12 @@ export class SwingverseEngine {
     this.traffic = createDhakaTrafficSystem(this.cityVisuals.pbr);
     this.scene.add(this.traffic.group);
 
+    // Unified Pooled AAA Soft-Sprite Particle Engine (wind streaks, sparks, web mist, water spray, smoke & contrails)
+    this.aaaParticles = createAAAParticleSystem(this.graphicsConfig.particleScale);
+    this.scene.add(this.aaaParticles.group);
+
     // Old Tejgaon Airfield (Apron, Taxiways, 4 H Helipads, Parked Planes & Helis) + Dhaka Skies Aviation
-    this.aviation = createAviation(this.buildings, Math.random, this.cityVisuals.pbr);
+    this.aviation = createAviation(this.buildings, Math.random, this.cityVisuals.pbr, this.aaaParticles);
     this.scene.add(this.aviation.group);
     const runwayHalf = Math.max(TEJGAON_RUNWAY.width, TEJGAON_RUNWAY.length) * 0.58;
     this.airfieldBounds.set(
@@ -365,7 +359,7 @@ export class SwingverseEngine {
     );
 
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
-    this.combatVisuals = new CombatVisualSystem();
+    this.combatVisuals = new CombatVisualSystem(this.aaaParticles);
     this.scene.add(this.combatVisuals.group);
 
     // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood + Saved AAA Graphics Preset
@@ -429,34 +423,6 @@ export class SwingverseEngine {
     // Checkpoint beacons container
     this.checkpointRoot = new THREE.Group();
     this.scene.add(this.checkpointRoot);
-
-    // Pooled particle burst InstancedMesh
-    const maxParticles = 84;
-    const pGeo = new THREE.OctahedronGeometry(0.35, 0);
-    const pMat = new THREE.MeshBasicMaterial({
-      color: 0xffe4b8,
-      transparent: true,
-      opacity: 0.85,
-    });
-    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, maxParticles);
-    this.particleMesh.frustumCulled = false;
-    for (let i = 0; i < maxParticles; i++) {
-      this.particles.push({
-        active: false,
-        x: 0,
-        y: 0,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        life: 0,
-        maxLife: 0.5,
-        scale: 1,
-      });
-      this.particleMesh.setMatrixAt(i, this._zeroScale);
-    }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.particleMesh);
 
     // Initialize Spider-Man on Shewrapara Rooftop Overlook (or optional ?spawn=station|train|boss|boss2 inspection view)
     const initialSpawn = this.resolveInitialSpawn();
@@ -892,6 +858,7 @@ export class SwingverseEngine {
     this.cityVisuals.applyGraphicsConfig(cfg);
     this.planarWater.applyGraphicsConfig(cfg);
     this.aviation.applyGraphicsConfig(cfg);
+    this.aaaParticles.setParticleScale(cfg.particleScale);
     this.traffic.setQuality(quality);
     this.applyHorizonFog();
 
@@ -914,6 +881,10 @@ export class SwingverseEngine {
 
   public getPlanarWaterStats(): PlanarWaterStats {
     return this.planarWater.getStats();
+  }
+
+  public getParticleStats(): ParticlePoolStats {
+    return this.aaaParticles.getStats();
   }
 
   private updateChunkStreaming(): void {
@@ -1007,7 +978,7 @@ export class SwingverseEngine {
     if (this.course.id === 'custom' || this.course.id === 'freeroam') {
       this.rebuildCourseBeacons(this.customCheckpoints);
     }
-    this.spawnBurst(cp.x, cp.y, cp.z, 12, 14);
+    this.aaaParticles.emitCombatHit(cp.x, cp.y, cp.z, false, 0x38bdf8);
     this.audio.playCheckpoint(this.customCheckpoints.length);
     this.actionBanner = `CHECKPOINT #${this.customCheckpoints.length} PLACED`;
     this.actionBannerTimer = 1.6;
@@ -1385,56 +1356,6 @@ export class SwingverseEngine {
     this.attackJustPressedQueued = false;
     this.webShotJustPressedQueued = false;
     return snap;
-  }
-
-  private spawnBurst(x: number, y: number, z: number, count: number, speed: number): void {
-    const scaledCount = Math.max(1, Math.round(count * this.graphicsConfig.particleScale));
-    for (let i = 0; i < scaledCount; i++) {
-      const p = this.particles[this.particleCursor];
-      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
-      const theta = Math.random() * Math.PI * 2;
-      const phi = (Math.random() - 0.35) * Math.PI;
-      const spd = speed * (0.45 + Math.random() * 0.75);
-      p.active = true;
-      p.x = x;
-      p.y = y;
-      p.z = z;
-      p.vx = Math.cos(theta) * Math.cos(phi) * spd;
-      p.vy = Math.sin(phi) * spd + 3;
-      p.vz = Math.sin(theta) * Math.cos(phi) * spd;
-      p.life = 0;
-      p.maxLife = 0.32 + Math.random() * 0.36;
-      p.scale = 0.7 + Math.random() * 1.1;
-    }
-  }
-
-  private updateParticles(dt: number): void {
-    let anyChanged = false;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      anyChanged = true;
-      p.life += dt;
-      if (p.life >= p.maxLife) {
-        p.active = false;
-        this.particleMesh.setMatrixAt(i, this._zeroScale);
-        continue;
-      }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.vy -= 14 * dt;
-      const t = 1 - p.life / p.maxLife;
-      const s = p.scale * t;
-      this._dummy.position.set(p.x, p.y, p.z);
-      this._dummy.rotation.set(p.life * 6, p.life * 4, 0);
-      this._dummy.scale.set(s, s, s);
-      this._dummy.updateMatrix();
-      this.particleMesh.setMatrixAt(i, this._dummy.matrix);
-    }
-    if (anyChanged) {
-      this.particleMesh.instanceMatrix.needsUpdate = true;
-    }
   }
 
   private updateWebVisuals(): void {
@@ -2045,22 +1966,51 @@ export class SwingverseEngine {
             events.brakingHoldStopped,
             events.pushVelZ,
           );
+          const sparkDirX = -Math.sin(this.player.characterYaw);
+          const sparkDirZ = -Math.cos(this.player.characterYaw);
           if (this.player.pushingActive) {
             this.stoppingPrompt = 'PUSHING METRO FORWARD! (HOLD LEFT CLICK + W)';
             if (Math.random() < 0.72) {
-              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 7);
+              this.aaaParticles.emitBrakingSparks(
+                this.player.pos.x,
+                this.player.pos.y + 0.08,
+                this.player.pos.z,
+                sparkDirX,
+                sparkDirZ,
+                0.75,
+              );
             }
           } else if (res.speed > 0.25) {
             this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
-            if (Math.random() < 0.78) {
-              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 3, 8);
+            if (Math.random() < 0.85) {
+              this.aaaParticles.emitBrakingSparks(
+                this.player.pos.x,
+                this.player.pos.y + 0.08,
+                this.player.pos.z,
+                sparkDirX,
+                sparkDirZ,
+                Math.min(1.5, 0.7 + res.speed * 0.04),
+              );
             }
           } else {
             this.stoppingPrompt = 'METRO AT 0 KM/H — PRESS W / ↑ TO PUSH OR RELEASE';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(2);
-            this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 26, 16);
+            this.aaaParticles.emitBrakingSparks(
+              this.player.pos.x,
+              this.player.pos.y + 0.12,
+              this.player.pos.z,
+              sparkDirX,
+              sparkDirZ,
+              1.9,
+            );
+            this.aaaParticles.emitHardLandingDust(
+              this.player.pos.x,
+              this.player.pos.y + 0.05,
+              this.player.pos.z,
+              26,
+            );
             this.awardRewards(60, 50, 'METRO STOPPED! +50 COINS');
             this.stoppingPrompt = 'METRO STOPPED! HOLD + W TO PUSH';
           }
@@ -2072,19 +2022,35 @@ export class SwingverseEngine {
             events.brakingHoldStopped,
             events.pushVelZ,
           );
+          const sparkDirX = -Math.sin(this.player.characterYaw);
+          const sparkDirZ = -Math.cos(this.player.characterYaw);
           if (this.player.pushingActive) {
             this.stoppingPrompt = 'PUSHING VEHICLE FORWARD! (HOLD LEFT CLICK + W)';
           } else if (res.speed > 0.25) {
             this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING VEHICLE!';
-            if (Math.random() < 0.58) {
-              this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.15, this.player.pos.z, 2, 5);
+            if (Math.random() < 0.65) {
+              this.aaaParticles.emitBrakingSparks(
+                this.player.pos.x,
+                this.player.pos.y + 0.08,
+                this.player.pos.z,
+                sparkDirX,
+                sparkDirZ,
+                0.7,
+              );
             }
           } else {
             this.stoppingPrompt = 'VEHICLE HELD — PRESS W / ↑ TO PUSH OR RELEASE';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(1);
-            this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.9, this.player.pos.z, 16, 12);
+            this.aaaParticles.emitBrakingSparks(
+              this.player.pos.x,
+              this.player.pos.y + 0.12,
+              this.player.pos.z,
+              sparkDirX,
+              sparkDirZ,
+              1.35,
+            );
             this.awardRewards(20, 15, 'VEHICLE STOPPED! +15 COINS');
             this.stoppingPrompt = 'VEHICLE STOPPED! HOLD + W TO PUSH';
           }
@@ -2128,7 +2094,12 @@ export class SwingverseEngine {
           } else if (melee.hit) {
             this.audio.playMeleeHit(melee.comboStep);
             if (melee.hitPos) {
-              this.spawnBurst(melee.hitPos.x, melee.hitPos.y, melee.hitPos.z, melee.comboStep >= 3 ? 16 : 9, 13);
+              this.aaaParticles.emitCombatHit(
+                melee.hitPos.x,
+                melee.hitPos.y,
+                melee.hitPos.z,
+                melee.comboStep >= 3,
+              );
             }
             if (melee.comboStep >= 3) {
               this.hitstopTimer = 0.032;
@@ -2158,7 +2129,9 @@ export class SwingverseEngine {
             this.player.webShootAnimTimer = 0.28;
             this.audio.playWebFire();
             this.audio.playWebTrapHit();
-            this.spawnBurst(heliTarget.pos.x, heliTarget.pos.y + 4.8, heliTarget.pos.z, 18, 12);
+            this.spiderMan.rightHandTip.getWorldPosition(this._v3);
+            this.aaaParticles.emitWebBurst(this._v3.x, this._v3.y, this._v3.z, false);
+            this.aaaParticles.emitWebBurst(heliTarget.pos.x, heliTarget.pos.y + 4.8, heliTarget.pos.z, true);
             this.awardRewards(25, 35, 'HELICOPTER WEBBED');
             this.actionBanner = 'HELICOPTER ROTOR WEBBED!';
             this.actionBannerTimer = 2.6;
@@ -2173,6 +2146,8 @@ export class SwingverseEngine {
           );
           if (fired && !heliWebbed) {
             this.audio.playWebFire();
+            this.spiderMan.rightHandTip.getWorldPosition(this._v3);
+            this.aaaParticles.emitWebBurst(this._v3.x, this._v3.y, this._v3.z, false);
           }
         }
 
@@ -2262,23 +2237,52 @@ export class SwingverseEngine {
           });
         }
 
+        if (!this.player.grounded) {
+          if (this.player.pos.y > this.airbornePeakY) {
+            this.airbornePeakY = this.player.pos.y;
+          }
+        } else if (!events.landed) {
+          this.airbornePeakY = this.player.pos.y;
+        }
+
         if (events.trainCarryHit) {
           this.audio.playLanding(28);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z, 18, 14);
+          this.aaaParticles.emitCombatHit(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z, true);
+          this.aaaParticles.emitBrakingSparks(
+            this.player.pos.x,
+            this.player.pos.y + 0.4,
+            this.player.pos.z,
+            -Math.sin(this.player.characterYaw),
+            -Math.cos(this.player.characterYaw),
+            1.2,
+          );
           this.actionBanner = 'METRO TRAIN COLLISION! (-14 HP · HOLD LEFT CLICK TO STOP)';
           this.actionBannerTimer = 2.4;
         } else if (events.trainCarryActive && Math.random() < 0.72) {
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.6, this.player.pos.z, 2, 9);
+          this.aaaParticles.emitBrakingSparks(
+            this.player.pos.x,
+            this.player.pos.y + 0.25,
+            this.player.pos.z,
+            -Math.sin(this.player.characterYaw),
+            -Math.cos(this.player.characterYaw),
+            0.7,
+          );
         }
 
         if (events.swingStarted && this.player.anchor) {
           this.audio.playWebFire();
           const ap = this.player.anchor.point;
-          this.spawnBurst(ap.x, ap.y, ap.z, 10, 11);
+          const handTip =
+            this.player.anchor.side < 0
+              ? this.spiderMan.leftHandTip
+              : this.spiderMan.rightHandTip;
+          handTip.getWorldPosition(this._v3);
+          this.aaaParticles.emitWebBurst(this._v3.x, this._v3.y, this._v3.z, false);
+          this.aaaParticles.emitWebBurst(ap.x, ap.y, ap.z, true);
         }
         if (events.swingReleased) {
           this.audio.playSwingRelease();
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.4, this.player.pos.z, 8, 9);
+          this.aaaParticles.emitTakeoffDust(this.player.pos.x, this.player.pos.y + 1.1, this.player.pos.z, true);
           const chainBonus = Math.min(20, this.player.swingChain * 2);
           const coinReward = 15 + Math.min(30, this.player.swingChain * 4);
           this.awardRewards(
@@ -2289,20 +2293,30 @@ export class SwingverseEngine {
         }
         if (events.jumped) {
           this.audio.playJump(false);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y, this.player.pos.z, 6, 7);
+          this.aaaParticles.emitTakeoffDust(this.player.pos.x, this.player.pos.y + 0.08, this.player.pos.z, false);
         }
         if (events.zipped) {
           this.audio.playJump(true);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.4, this.player.pos.z, 12, 13);
+          this.aaaParticles.emitTakeoffDust(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, true);
           this.awardRewards(8, 10, 'AIR ZIP');
         }
-        if (events.landed && events.landingImpact > 5) {
-          this.audio.playLanding(events.landingImpact);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 0.2, this.player.pos.z, 7, 8);
+        if (events.landed) {
+          const dropHeight = Math.max(0, this.airbornePeakY - this.player.pos.y);
+          this.airbornePeakY = this.player.pos.y;
+          if (events.landingImpact > 5 || dropHeight > 8) {
+            this.audio.playLanding(events.landingImpact);
+            const effectiveImpact = Math.max(events.landingImpact, dropHeight > 20 ? 22 + (dropHeight - 20) * 0.4 : dropHeight * 0.9);
+            this.aaaParticles.emitHardLandingDust(
+              this.player.pos.x,
+              this.player.pos.y + 0.06,
+              this.player.pos.z,
+              effectiveImpact,
+            );
+          }
         }
         if (events.waterSplash) {
           this.audio.playLanding(14);
-          this.spawnBurst(this.player.pos.x, 0.35, this.player.pos.z, 18, 12);
+          this.aaaParticles.emitWaterSplash(this.player.pos.x, 0.08, this.player.pos.z, 1.2);
           if (this.player.inWater) {
             this.actionBanner = 'AGARGAON LAKE · PRESS SPACE OR E TO LAUNCH OUT';
             this.actionBannerTimer = 2.4;
@@ -2310,13 +2324,21 @@ export class SwingverseEngine {
         }
         if (events.trainHit) {
           this.audio.playLanding(22 + events.trainHitStrength * 26);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 22, 18);
+          this.aaaParticles.emitCombatHit(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, true);
+          this.aaaParticles.emitBrakingSparks(
+            this.player.pos.x,
+            this.player.pos.y + 0.5,
+            this.player.pos.z,
+            -Math.sin(this.player.characterYaw),
+            -Math.cos(this.player.characterYaw),
+            1.4,
+          );
           this.actionBanner = 'METRO RAIL IMPACT! HOLD LEFT CLICK TO STOP TRAINS';
           this.actionBannerTimer = 2.0;
         }
         if (events.vehicleHit) {
           this.audio.playLanding(16 + events.vehicleHitStrength * 22);
-          this.spawnBurst(this.player.pos.x, this.player.pos.y + 1.2, this.player.pos.z, 14, 14);
+          this.aaaParticles.emitCombatHit(this.player.pos.x, this.player.pos.y + 1.1, this.player.pos.z, false);
           this.actionBanner = 'TRAFFIC IMPACT!';
           this.actionBannerTimer = 1.4;
         }
@@ -2362,13 +2384,38 @@ export class SwingverseEngine {
           }
         }
 
-        if (spdKmh > 78 && Math.random() < 0.45) {
-          this.spawnBurst(
-            this.player.pos.x + (Math.random() - 0.5) * 4,
-            this.player.pos.y + 1.5 + (Math.random() - 0.5) * 2,
-            this.player.pos.z + (Math.random() - 0.5) * 4,
-            1,
-            4,
+        // High-speed aerodynamic wind streaks (> 110 km/h up to 450 km/h)
+        if (spdKmh > 110) {
+          this.aaaParticles.emitWindStreaks(
+            this.player.pos.x,
+            this.player.pos.y,
+            this.player.pos.z,
+            this.player.vel.x,
+            this.player.vel.y,
+            this.player.vel.z,
+            this.camera.position.x,
+            this.camera.position.y,
+            this.camera.position.z,
+            spdKmh,
+            dt,
+          );
+        }
+
+        // Low-altitude Agargaon Lake water-skim spray when swinging within 6m of the water surface
+        if (
+          !this.player.inWater &&
+          this.player.pos.y > 0.08 &&
+          this.player.pos.y <= 6.2 &&
+          isInsideWater(this.player.pos.x, this.player.pos.z)
+        ) {
+          this.aaaParticles.emitWaterSkimSpray(
+            this.player.pos.x,
+            0.08,
+            this.player.pos.z,
+            this.player.vel.x,
+            this.player.vel.z,
+            this.player.pos.y - 0.08,
+            dt,
           );
         }
 
@@ -2376,7 +2423,7 @@ export class SwingverseEngine {
           const hitCp = this.course.checkpoints[this.activeCheckpointIndex];
           this.hitstopTimer = 0.04;
           if (hitCp) {
-            this.spawnBurst(hitCp.x, hitCp.y, hitCp.z, 22, 19);
+            this.aaaParticles.emitCombatHit(hitCp.x, hitCp.y, hitCp.z, true, 0x38bdf8);
           }
           this.activeCheckpointIndex += 1;
           this.updateCheckpointMaterials();
@@ -2455,8 +2502,12 @@ export class SwingverseEngine {
     }
 
     this.updateWebVisuals();
-    this.updateParticles(dt);
     this.updateCamera(dt);
+    this.aaaParticles.update(
+      dt,
+      this.camera.position,
+      this.renderer.domElement.clientHeight || 900,
+    );
     this.skyEnv.update(this.camera.position, dt);
 
     // GTA-style 280m spatial chunk streaming & strict behind-camera frustum culling (zero GC)
@@ -2544,8 +2595,7 @@ export class SwingverseEngine {
     (this.anchorRing.material as THREE.Material).dispose();
     this.shadowDisc.geometry.dispose();
     (this.shadowDisc.material as THREE.Material).dispose();
-    this.particleMesh.geometry.dispose();
-    (this.particleMesh.material as THREE.Material).dispose();
+    this.aaaParticles.dispose();
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {

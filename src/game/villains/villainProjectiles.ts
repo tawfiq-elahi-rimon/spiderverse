@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AAAParticleSystem } from '../aaaParticles';
 import { getBaseFloorHeight } from '../physics';
 import type { AbilityStats } from '../progression';
 import type { BuildingBox, PlayerSimState, Vec3 } from '../types';
@@ -399,12 +400,7 @@ export class VillainProjectileVisuals {
     mat: THREE.MeshBasicMaterial;
   }> = [];
   private readonly webBlastPool: THREE.Mesh[] = [];
-  private readonly smokePuffs: Array<{
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
-    age: number;
-    maxAge: number;
-  }> = [];
+  private readonly particles?: AAAParticleSystem;
   private readonly tkBeam: THREE.Mesh;
   private readonly tkHalo: THREE.Mesh;
 
@@ -415,7 +411,8 @@ export class VillainProjectileVisuals {
   private readonly _v3 = new THREE.Vector3();
   private readonly _up = new THREE.Vector3(0, 1, 0);
 
-  constructor() {
+  constructor(particles?: AAAParticleSystem) {
+    this.particles = particles;
     const orbGeo = new THREE.SphereGeometry(1.0, 12, 10);
     const orbGlowGeo = new THREE.SphereGeometry(1.55, 10, 8);
     this.geometries.push(orbGeo, orbGlowGeo);
@@ -531,23 +528,6 @@ export class VillainProjectileVisuals {
       this.webBlastPool.push(m);
     }
 
-    // Blink / Explosion / Illusion shatter puffs
-    const smokeGeo = new THREE.DodecahedronGeometry(1.4, 0);
-    this.geometries.push(smokeGeo);
-    for (let i = 0; i < 16; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x10b981,
-        transparent: true,
-        opacity: 0.6,
-        depthWrite: false,
-      });
-      this.materials.push(mat);
-      const m = new THREE.Mesh(smokeGeo, mat);
-      m.visible = false;
-      this.group.add(m);
-      this.smokePuffs.push({ mesh: m, mat, age: 99, maxAge: 0.65 });
-    }
-
     // Scarlet Witch Telekinetic Lift Beam & Crimson Grip Ring around Spider-Man
     const tkBeamGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.0, 8);
     const tkMat = new THREE.MeshBasicMaterial({
@@ -571,29 +551,14 @@ export class VillainProjectileVisuals {
   public sync(
     combat: CombatSimState,
     simTime: number,
-    dt: number,
+    _dt: number,
     playerPos?: Vec3,
   ): void {
-    // 1. Blink / explosion smoke puffs
-    for (let b = 0; b < combat.blinkEvents.length; b++) {
-      const evt = combat.blinkEvents[b];
-      const puff = this.smokePuffs.find((s) => s.age >= s.maxAge) ?? this.smokePuffs[0];
-      puff.age = 0;
-      puff.mat.color.set(evt.color);
-      puff.mesh.position.set(evt.pos.x, evt.pos.y + 1.8, evt.pos.z);
-      puff.mesh.scale.setScalar(1.0);
-      puff.mesh.visible = true;
-    }
-
-    for (let i = 0; i < this.smokePuffs.length; i++) {
-      const s = this.smokePuffs[i];
-      if (s.age < s.maxAge) {
-        s.age += dt;
-        const t = Math.min(1, s.age / s.maxAge);
-        s.mesh.scale.setScalar(1.0 + t * 2.6);
-        s.mesh.rotation.y += dt * 3.5;
-        s.mat.opacity = (1 - t) * 0.6;
-        if (t >= 1) s.mesh.visible = false;
+    // 1. Blink / explosion / illusion-shatter soft volumetric magic puffs
+    if (this.particles) {
+      for (let b = 0; b < combat.blinkEvents.length; b++) {
+        const evt = combat.blinkEvents[b];
+        this.particles.emitMagicPuff(evt.pos.x, evt.pos.y + 1.8, evt.pos.z, evt.color);
       }
     }
 

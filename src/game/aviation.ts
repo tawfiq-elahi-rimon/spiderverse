@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { createAircraftModel, type AircraftModel } from './aircraftModels';
+import type { AAAParticleSystem } from './aaaParticles';
+import { AIRCRAFT_SPECS, createAircraftModel, type AircraftModel } from './aircraftModels';
 import { createAirfield, PARKING_STANDS } from './airfield';
 import { createAirframeContacts, type Airframe, type AirframeContacts } from './airframes';
 import { createAviationFx } from './aviationFx';
@@ -41,11 +42,12 @@ export function createAviation(
   buildings: BuildingBox[],
   rng: () => number = Math.random,
   pbr?: DhakaPbrTextureSet,
+  particles?: AAAParticleSystem,
 ): Aviation {
   const group = new THREE.Group();
   const airfield = createAirfield(pbr);
-  const runway = createRunwayTraffic(rng);
-  const fx = createAviationFx();
+  const runway = createRunwayTraffic(rng, particles);
+  const fx = createAviationFx(particles);
   const helicopters = createHelicopterFleet(createSkyline(buildings), fx, rng);
   group.add(airfield.group, runway.group, helicopters.group, fx.group);
 
@@ -73,6 +75,7 @@ export function createAviation(
   group.add(cruiser.root);
   let cruiseLeft = 0;
   let cruiseClock = 0;
+  let contrailAccum = 0;
 
   const startCruiserLeg = (
     model: AircraftModel,
@@ -128,6 +131,28 @@ export function createAviation(
     cruiser.strobe.visible = cruiseClock % 1.1 < 0.09;
     businessCruiser.strobe.visible = (cruiseClock + 0.55) % 1.1 < 0.09;
     parked[1].propeller?.rotateZ(dt * 1.5);
+
+    // Wispy high-altitude contrails behind cruising Dhaka airliners & business jets
+    if (particles && dt > 0) {
+      contrailAccum += dt;
+      if (contrailAccum >= 0.085) {
+        contrailAccum = 0;
+        const emitTwinContrail = (m: AircraftModel, scale: number) => {
+          const span = AIRCRAFT_SPECS[m.kind].halfSpan * 0.48;
+          const yaw = m.root.rotation.y;
+          const sinY = Math.sin(yaw);
+          const cosY = Math.cos(yaw);
+          const bx = m.root.position.x - sinY * 6.5;
+          const by = m.root.position.y + 1.2;
+          const bz = m.root.position.z - cosY * 6.5;
+          particles.emitContrail(bx + cosY * span, by, bz - sinY * span, scale);
+          particles.emitContrail(bx - cosY * span, by, bz + sinY * span, scale);
+        };
+        emitTwinContrail(businessCruiser, 0.9);
+        emitTwinContrail(cruiser, 1.15);
+      }
+    }
+
     fx.update(dt);
     group.updateMatrixWorld();
     contacts.commit(dt);

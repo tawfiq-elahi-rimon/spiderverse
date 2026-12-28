@@ -270,6 +270,19 @@ export function createHelicopterFleet(
       mainRotor.rotation.y += dt * 34 * h.rpm;
       tailRotor.rotation.x += dt * 48 * h.rpm;
       strobe.visible = strobeOn;
+
+      // Circular ground rotor downwash dust under low-hovering/spooling helicopters (< 18m)
+      if (
+        dt > 0 &&
+        h.state !== 'destroyed' &&
+        h.state !== 'parked' &&
+        h.rpm > 0.35
+      ) {
+        const groundHeight = h.pos.y - PAD_Y;
+        if (groundHeight >= -0.4 && groundHeight < 18) {
+          fx.downwash(h.pos.x, PAD_Y, h.pos.z, Math.max(0.6, groundHeight), dt);
+        }
+      }
     }
   };
 

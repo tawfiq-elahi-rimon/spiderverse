@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AAAParticleSystem } from './aaaParticles';
 import type { Vec3 } from './types';
 import type { VillainRig } from './villainModels';
 import {
@@ -50,10 +51,11 @@ export { resolveBossSurfaceY } from './villains/villainProjectiles';
 export class CombatVisualSystem {
   public readonly group = new THREE.Group();
   private readonly rigs = new Map<string, VillainRig>();
-  private readonly projectileVisuals = new VillainProjectileVisuals();
+  private readonly projectileVisuals: VillainProjectileVisuals;
   private readonly battleworldVisuals = new BattleworldVisualSystem();
 
-  constructor() {
+  constructor(particles?: AAAParticleSystem) {
+    this.projectileVisuals = new VillainProjectileVisuals(particles);
     this.group.add(this.battleworldVisuals.group);
     this.group.add(this.projectileVisuals.group);
   }

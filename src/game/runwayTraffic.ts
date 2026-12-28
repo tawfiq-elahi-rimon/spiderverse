@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AAAParticleSystem } from './aaaParticles';
 import {
   AIRCRAFT_SPECS,
   createAircraftModel,
@@ -34,7 +35,6 @@ const DEPARTURE_OFFSET = 100;
 const SPAWN_MIN = 18;
 const SPAWN_MAX = 28;
 const TAKEOFF_CHANCE = 0.5;
-const MAX_SMOKE = 48;
 const KINDS: AircraftKind[] = ['wideBody', 'narrowBody', 'businessJet', 'turboprop'];
 
 export type FlightPhase = 'idle' | 'approach' | 'rollout' | 'pause' | 'turn' | 'takeoff' | 'climb' | 'fade';
@@ -50,13 +50,6 @@ interface Flight {
   pitch: number;
   speed: number;
   willTakeoff: boolean;
-}
-
-interface Puff {
-  age: number;
-  life: number;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
 }
 
 export interface RunwayTraffic {
@@ -75,7 +68,10 @@ function glideHeight(dist: number): number {
   return (d * d * GLIDE_SLOPE) / (2 * FLARE_DIST);
 }
 
-export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraffic {
+export function createRunwayTraffic(
+  rng: () => number = Math.random,
+  particles?: AAAParticleSystem,
+): RunwayTraffic {
   const group = new THREE.Group();
   group.position.set(TEJGAON_RUNWAY.centerX, 0, TEJGAON_RUNWAY.centerZ);
   group.rotation.y = TEJGAON_RUNWAY.rotationY;
@@ -91,58 +87,27 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
     };
   });
 
-  // Pooled tire smoke
-  const smokeGeo = new THREE.IcosahedronGeometry(1, 1);
-  const smokeMat = new THREE.MeshBasicMaterial({
-    color: 0xf1f5f9, transparent: true, opacity: 0.55, depthWrite: false,
-  });
-  const smoke = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
-  smoke.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  smoke.frustumCulled = false;
-  const dummy = new THREE.Object3D();
-  dummy.scale.setScalar(0);
-  dummy.updateMatrix();
-  const puffs: Puff[] = [];
-  for (let i = 0; i < MAX_SMOKE; i++) {
-    puffs.push({ age: 1, life: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3() });
-    smoke.setMatrixAt(i, dummy.matrix);
-  }
-  group.add(smoke);
-  let puffCursor = 0;
+  const _tmpWorld = new THREE.Vector3();
+  const rotSin = Math.sin(TEJGAON_RUNWAY.rotationY);
+  const rotCos = Math.cos(TEJGAON_RUNWAY.rotationY);
+  let contrailAccum = 0;
 
   let spawnTimer = 6;
   let clock = 0;
   let lastKind = -1;
 
   const emitSmoke = (f: Flight) => {
-    const track = AIRCRAFT_SPECS[f.model.kind].radius * 1.2;
-    for (let i = 0; i < 16; i++) {
-      const p = puffs[puffCursor];
-      puffCursor = (puffCursor + 1) % MAX_SMOKE;
-      const side = i % 2 === 0 ? 1 : -1;
-      p.age = 0;
-      p.life = 0.8 + rng() * 0.7;
-      p.pos.set(f.x + side * track, RUNWAY_Y + 0.4, f.z + rng() * 3);
-      p.vel.set((rng() - 0.5) * 5 + side * 1.5, 0.8 + rng() * 2, -rng() * 9);
+    if (!particles) return;
+    group.updateMatrixWorld();
+    const track = AIRCRAFT_SPECS[f.model.kind].radius * 1.25;
+    // Touchdown aircraft travel along -Z in runway-local space
+    const driftVx = -rotSin * 6.5;
+    const driftVz = -rotCos * 6.5;
+    for (let side = -1; side <= 1; side += 2) {
+      _tmpWorld.set(f.x + side * track, RUNWAY_Y + 0.35, f.z);
+      group.localToWorld(_tmpWorld);
+      particles.emitTireSmoke(_tmpWorld.x, _tmpWorld.y, _tmpWorld.z, driftVx + side * 1.2, 1.4, driftVz, 9);
     }
-  };
-
-  const updateSmoke = (dt: number) => {
-    let changed = false;
-    for (let i = 0; i < MAX_SMOKE; i++) {
-      const p = puffs[i];
-      if (p.age >= p.life) continue;
-      p.age += dt;
-      p.pos.addScaledVector(p.vel, dt);
-      p.vel.multiplyScalar(Math.max(0, 1 - dt * 1.8));
-      const t = Math.min(1, p.age / p.life);
-      dummy.position.copy(p.pos);
-      dummy.scale.setScalar(t >= 1 ? 0 : (0.5 + t * 2.4) * (1 - t * t));
-      dummy.updateMatrix();
-      smoke.setMatrixAt(i, dummy.matrix);
-      changed = true;
-    }
-    if (changed) smoke.instanceMatrix.needsUpdate = true;
   };
 
   /** A new arrival is allowed only when it cannot meet another plane on or over the runway. */
@@ -281,14 +246,34 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
       spawnTimer = SPAWN_MIN + rng() * (SPAWN_MAX - SPAWN_MIN);
     }
     const strobeOn = clock % 1.1 < 0.09;
+    contrailAccum += dt;
+    const emitContrailsNow = particles !== undefined && contrailAccum >= 0.095;
+    if (emitContrailsNow) {
+      contrailAccum = 0;
+      group.updateMatrixWorld();
+    }
+
     for (const f of flights) {
       if (f.phase === 'idle') continue;
       stepFlight(f, dt);
       applyTransform(f);
       f.model.strobe.visible = strobeOn;
       if (f.model.propeller) f.model.propeller.rotation.z += dt * (f.phase === 'pause' ? 14 : 34);
+      if (emitContrailsNow && (f.phase === 'climb' || f.phase === 'approach') && f.y > 58) {
+        const wingOffset = AIRCRAFT_SPECS[f.model.kind].halfSpan * 0.72;
+        const cosY = Math.cos(f.yaw);
+        const sinY = Math.sin(f.yaw);
+        for (let side = -1; side <= 1; side += 2) {
+          _tmpWorld.set(
+            f.x + cosY * side * wingOffset - sinY * 4.5,
+            f.y + 1.4,
+            f.z - sinY * side * wingOffset - cosY * 4.5,
+          );
+          group.localToWorld(_tmpWorld);
+          particles.emitContrail(_tmpWorld.x, _tmpWorld.y, _tmpWorld.z, 0.85);
+        }
+      }
     }
-    updateSmoke(dt);
   };
 
   const getActiveFlights = () =>
@@ -305,7 +290,6 @@ export function createRunwayTraffic(rng: () => number = Math.random): RunwayTraf
       }
     });
     for (const resource of seen) resource.dispose();
-    smoke.dispose();
     group.clear();
   };
 
