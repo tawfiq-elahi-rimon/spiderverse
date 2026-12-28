@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_SKIN_ID, getSkinById } from './skins';
+import { applyCharacterRimGlow } from './subsurfaceRim';
 import type { PlayerSimState, SkinId } from './types';
 
 export interface SpiderManRig {
@@ -1058,6 +1059,17 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       envMapIntensity: 0.95,
     }),
   );
+
+  // Subtle Sun/Moon Atmospheric Fresnel Rim Lighting across all 5 Spider-Man skins (zero extra lights)
+  applyCharacterRimGlow(torsoMat, 0.34);
+  applyCharacterRimGlow(limbMat, 0.34);
+  applyCharacterRimGlow(primaryMat, 0.34);
+  applyCharacterRimGlow(headMat, 0.36);
+  applyCharacterRimGlow(secondaryMat, 0.32);
+  applyCharacterRimGlow(armorMat, 0.38);
+  applyCharacterRimGlow(trimMat, 0.28);
+  applyCharacterRimGlow(emblemMat, 0.34);
+  applyCharacterRimGlow(soleMat, 0.18);
 
   // --- EXACT GROUNDING RIG HIERARCHY ---
   // Idle stance: hipsY = 0.955, hipOffset = -0.04, thigh = 0.43, shin = 0.41, soleBottom = -0.080.

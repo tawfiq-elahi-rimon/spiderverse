@@ -23,6 +23,7 @@ import {
   getTargetAnisotropy,
   type DhakaPbrTextureSet,
 } from './pbrTextures';
+import { applyFoliageSubsurfaceScattering } from './subsurfaceRim';
 import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
@@ -2183,7 +2184,23 @@ export function buildCityScene(
   const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.42, 4.2, 6));
   const canopyGeo = trackGeo(new THREE.DodecahedronGeometry(3.4, 1));
   const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x573e2e, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.15 }));
-  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8540, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.15 }));
+  const canopyNormal = pbr.cloneRepeat(pbr.grassNormal, 3, 3);
+  const canopyMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x226832,
+        normalMap: canopyNormal,
+        normalScale: new THREE.Vector2(0.72, 0.72),
+        roughness: 0.86,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+      }),
+    ),
+    canopyNormal,
+    undefined,
+    0.86,
+  );
+  applyFoliageSubsurfaceScattering(canopyMat);
   const poleGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.2, 9.5, 6));
   const bulbGeo = trackGeo(new THREE.SphereGeometry(0.55, 8, 6));
   const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x464e59, roughness: 0.5, metalness: 0.6, envMapIntensity: 0.9 }));

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createBossRig as createBaseBossRig } from '../bossModels';
+import { applyCharacterRimGlowToGroup } from '../subsurfaceRim';
 import type { BossId } from '../types';
 import {
   createLatverianWitchRig,
@@ -31,6 +32,7 @@ function enableRigShadows(group: THREE.Object3D): void {
 export function createBossRig(bossId: BossId): VillainRig {
   const rig = createBaseBossRig(bossId);
   enableRigShadows(rig.bodyGroup);
+  applyCharacterRimGlowToGroup(rig.bodyGroup, 0.35);
 
   if (bossId === 'scarlet-witch' || bossId === 'dr-doom' || bossId === 'god-emperor-doom') {
     const shieldColor =
@@ -104,6 +106,7 @@ function makeSimpleMinionRig(builder: (ctx: {
 
   const parts = builder({ root, bodyGroup, geos, mats, hitMats });
   enableRigShadows(bodyGroup);
+  applyCharacterRimGlowToGroup(bodyGroup, 0.32);
   const cocoon = createWebCocoon(parts.cocoonR, parts.cocoonH, parts.cocoonY);
   root.add(cocoon.group);
   geos.push(...cocoon.geometries);
@@ -396,7 +399,10 @@ export function createVillainRigForEntity(
   variant?: WitchVariant,
 ): VillainRig {
   if (kind === 'witch') {
-    return createLatverianWitchRig(variant ?? 'emerald');
+    const witchRig = createLatverianWitchRig(variant ?? 'emerald');
+    enableRigShadows(witchRig.bodyGroup);
+    applyCharacterRimGlowToGroup(witchRig.bodyGroup, 0.33);
+    return witchRig;
   }
   if (kind === 'drone') {
     return createCombatDroneRig(bossId === 'ultron' ? 'ultron' : 'mysterio');

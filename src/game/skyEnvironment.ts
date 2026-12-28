@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SKY_PRESETS } from './courses';
 import type { GraphicsQualityConfig } from './graphicsConfig';
+import { computeSubsurfaceStrength } from './subsurfaceRim';
 import type { SkyPresetId } from './types';
 
 export type SkyEnvironmentMode = SkyPresetId | 'battleworld';
@@ -196,6 +197,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uCloudLitColor;
   uniform float uCloudCoverage;
   uniform float uCloudEnabled;
+  uniform float uSssStrength;
   uniform float uTime;
   uniform float uStarIntensity;
   uniform vec3 uUrbanGlowColor;
@@ -234,6 +236,12 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     a *= 0.5;
     v += a * valueNoise(p);
     return v;
+  }
+
+  float henyeyGreenstein(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.001, 1.0 + g2 - 2.0 * g * cosTheta);
+    return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
   }
 
   void main() {
@@ -283,10 +291,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // 5. Layered soft procedural drifting clouds with golden-hour / daylight rim scattering
+    // 5. Layered volumetric drifting clouds with Henyey-Greenstein / Mie silver & golden-lined scattering
     if (uCloudEnabled > 0.5 && uCloudCoverage > 0.01 && y > 0.025) {
       vec2 cloudUv = (dir.xz / (y + 0.20)) * 0.62;
-      float n1 = cloudFbm(cloudUv + vec2(uTime, uTime * 0.35));
+      vec2 driftA = vec2(uTime, uTime * 0.35);
+      float n1 = cloudFbm(cloudUv + driftA);
       float n2 = cloudFbm(cloudUv * 1.85 - vec2(uTime * 0.65, -uTime * 0.25));
       // Expand FBM dynamic range around 0.5 so distinct cumulus puffs & sunset streaks form cleanly
       float shaped = clamp((mix(n1, n2, 0.42) - 0.34) * 2.75, 0.0, 1.0);
@@ -295,10 +304,27 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // Feather clouds gently into horizon mist so distant edges never clip
       cloudAlpha *= smoothstep(0.025, 0.14, y) * (1.0 - smoothstep(0.78, 0.99, y) * 0.35);
 
-      float edgeLit = smoothstep(threshold, threshold + 0.22, shaped) * (1.0 - smoothstep(threshold + 0.22, threshold + 0.55, shaped) * 0.45);
-      float sunRim = pow(sunDot, 2.6) * 0.85 + edgeLit * 0.42;
-      vec3 cloudCol = mix(uCloudBaseColor, uCloudLitColor, clamp(sunRim, 0.0, 1.0));
-      cloudCol += uSunHaloColor * pow(sunDot, 4.5) * 0.68;
+      // Directional sun-side density offset for softly shaded undersides vs sunlit cumulus tops
+      vec2 sunStep = normalize(uSunDir.xz + vec2(0.0001, 0.0)) * 0.09;
+      float sunSideN = cloudFbm(cloudUv + sunStep + driftA);
+      float sunSideShaped = clamp((sunSideN - 0.34) * 2.75, 0.0, 1.0);
+      float topLit = clamp((shaped - sunSideShaped) * 1.45 + 0.52, 0.0, 1.0);
+
+      // Thin cloud borders transmit bright silver-white (Day) or golden-coral (Sunset) Mie forward scatter
+      float thinRim =
+        smoothstep(threshold, threshold + 0.16, shaped) *
+        (1.0 - smoothstep(threshold + 0.18, threshold + 0.54, shaped) * 0.72);
+      float hgSharp = min(henyeyGreenstein(sunDot, 0.72), 2.35);
+      float hgBroad = min(henyeyGreenstein(sunDot, 0.34), 1.15);
+      float mieForward =
+        (hgSharp * 0.52 * thinRim + hgBroad * 0.36 * (0.42 + 0.58 * thinRim)) * uSssStrength;
+
+      vec3 cloudShadowBase = uCloudBaseColor * mix(1.0, 0.84, uSssStrength);
+      float litMix = clamp(topLit * 0.68 + pow(sunDot, 2.2) * 0.48 + thinRim * 0.25, 0.0, 1.0);
+      vec3 cloudCol = mix(cloudShadowBase, uCloudLitColor, litMix);
+      cloudCol += uSunHaloColor * (pow(sunDot, 4.5) * 0.42 + mieForward * 0.92);
+      cloudCol += uSunColor * (pow(sunDot, 8.5) * thinRim * 0.72 * uSssStrength);
+
       sky = mix(sky, cloudCol, clamp(cloudAlpha * 0.88, 0.0, 0.92));
     }
 
@@ -308,7 +334,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-function createSkyShaderUniforms(cfg: SkyDomeConfig, cloudEnabled: boolean) {
+function createSkyShaderUniforms(
+  cfg: SkyDomeConfig,
+  cloudEnabled: boolean,
+  sssStrength = 1.0,
+) {
   return {
     uZenithColor: { value: new THREE.Color(cfg.zenith) },
     uMidSkyColor: { value: new THREE.Color(cfg.midSky) },
@@ -326,6 +356,7 @@ function createSkyShaderUniforms(cfg: SkyDomeConfig, cloudEnabled: boolean) {
     uCloudLitColor: { value: new THREE.Color(cfg.cloudLitColor) },
     uCloudCoverage: { value: cfg.cloudCoverage },
     uCloudEnabled: { value: cloudEnabled ? 1.0 : 0.0 },
+    uSssStrength: { value: sssStrength },
     uTime: { value: 0 },
     uStarIntensity: { value: cfg.starIntensity },
     uUrbanGlowColor: { value: new THREE.Color(cfg.urbanGlowColor) },
@@ -378,10 +409,13 @@ export function createSkyEnvironmentSystem(
   let activeSky: SkyDomeConfig = initialSky;
   let cloudEnabled = initialConfig ? initialConfig.enableSkyClouds : true;
   let envIntensity = initialConfig ? initialConfig.environmentIntensity : 1.0;
+  let sssStrength = initialConfig
+    ? computeSubsurfaceStrength(initialConfig.quality, initialConfig.enableSubsurfaceGlow)
+    : 1.0;
 
   // 1. Live Atmospheric Sky Dome Mesh (tracks camera position seamlessly)
   const domeGeo = new THREE.SphereGeometry(1, 32, 20);
-  const domeUniforms = createSkyShaderUniforms(initialSky, cloudEnabled);
+  const domeUniforms = createSkyShaderUniforms(initialSky, cloudEnabled, sssStrength);
   const domeMat = new THREE.ShaderMaterial({
     uniforms: domeUniforms,
     vertexShader: SKY_VERTEX_SHADER,
@@ -461,7 +495,9 @@ export function createSkyEnvironmentSystem(
   ): void => {
     cloudEnabled = cfg.enableSkyClouds;
     envIntensity = cfg.environmentIntensity;
+    sssStrength = computeSubsurfaceStrength(cfg.quality, cfg.enableSubsurfaceGlow);
     domeUniforms.uCloudEnabled.value = cloudEnabled ? 1.0 : 0.0;
+    domeUniforms.uSssStrength.value = sssStrength;
     // Keep sky dome strictly inside camera.far (0.90x) and beyond fog far across High/Medium/Low
     const domeRadius = Math.max(850, Math.round(cameraFar * 0.9));
     dome.scale.setScalar(domeRadius);

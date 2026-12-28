@@ -77,6 +77,11 @@ import {
 } from './shadowSystem';
 import { createSkyEnvironmentSystem, type SkyEnvironmentSystem } from './skyEnvironment';
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
+import {
+  syncSubsurfaceGraphicsConfig,
+  syncSubsurfaceSkyMood,
+  syncSubsurfaceSunDirection,
+} from './subsurfaceRim';
 import { createContactShadowTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
 import type {
@@ -883,6 +888,7 @@ export class SwingverseEngine {
     this.camera.updateProjectionMatrix();
 
     this.skyEnv.applyGraphicsConfig(cfg, cameraFar, this.scene);
+    syncSubsurfaceGraphicsConfig(cfg);
     this.cityVisuals.applyGraphicsConfig(cfg);
     this.planarWater.applyGraphicsConfig(cfg);
     this.aviation.applyGraphicsConfig(cfg);
@@ -935,6 +941,7 @@ export class SwingverseEngine {
 
   private syncSunLightDirection(): void {
     this.skyEnv.getSunDirection(this._sunDir);
+    syncSubsurfaceSunDirection(this._sunDir);
     const px = this.player ? this.player.pos.x : 0;
     const py = this.player ? this.player.pos.y : 0;
     const pz = this.player ? this.player.pos.z : 0;
@@ -1087,6 +1094,7 @@ export class SwingverseEngine {
     this.rimLight.color.setHex(preset.rimLightColor);
     this.rimLight.intensity = skyId === 'night' ? 0.5 : skyId === 'sunset' ? 0.92 : 0.78;
     this.syncSunLightDirection();
+    syncSubsurfaceSkyMood(skyId, this._sunDir);
 
     this.cityVisuals.applyLightingMood(preset);
     this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
@@ -1130,6 +1138,7 @@ export class SwingverseEngine {
       this.rimLight.color.setHex(0xfde047);
       this.rimLight.intensity = 1.0;
       this.syncSunLightDirection();
+      syncSubsurfaceSkyMood('battleworld', this._sunDir);
       const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
       this.planarWater.applySkyMode(
         'battleworld',
