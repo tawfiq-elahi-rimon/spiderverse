@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { runwayToWorld } from './airfield';
 import { SwingAudio } from './audio';
 import { createAviation, type Aviation } from './aviation';
@@ -64,8 +63,9 @@ import {
   savePlayerProgress,
   upgradeAbility as applyUpgradeAbility,
 } from './progression';
+import { createSkyEnvironmentSystem, type SkyEnvironmentSystem } from './skyEnvironment';
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
-import { createContactShadowTexture, createPaintedSkyTexture } from './textures';
+import { createContactShadowTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
 import type {
   AbilityKey,
@@ -130,8 +130,9 @@ export class SwingverseEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private envTexture: THREE.Texture | null = null;
-  private skyTexture: THREE.CanvasTexture | null = null;
+  private skyEnv: SkyEnvironmentSystem;
+  private _sunDir = new THREE.Vector3(0.4, 0.7, -0.5);
+  private _bgColor = new THREE.Color(0xdcf0fd);
 
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -267,16 +268,15 @@ export class SwingverseEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.scene.background = this._bgColor;
 
-    // RoomEnvironment via PMREMGenerator for rich specular reflections on Dhaka glass & Spider-Man suit
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envTexture;
-    pmrem.dispose();
+    // Procedural HDRI Atmospheric Sky Dome + Pre-Baked Cached PMREM Environment Cubemaps (Day/Sunset/Night/Battleworld)
+    this.skyEnv = createSkyEnvironmentSystem(this.renderer, this.skyPresetId, this.graphicsConfig);
+    this.scene.add(this.skyEnv.dome);
 
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.4, 3000);
 
-    // Warm Golden-Hour / Sunset / Daylight Dhaka Lighting Rig
+    // Warm Golden-Hour / Sunset / Daylight Dhaka Lighting Rig (zero extra WebGL lights)
     const preset = SKY_PRESETS[this.skyPresetId];
     this.hemiLight = new THREE.HemisphereLight(
       preset.hemiSkyColor,
@@ -300,8 +300,9 @@ export class SwingverseEngine {
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(preset.rimLightColor, 0.95);
+    this.rimLight = new THREE.DirectionalLight(preset.rimLightColor, 0.78);
     this.rimLight.position.set(180, 195, 160);
     this.scene.add(this.rimLight);
 
@@ -314,7 +315,7 @@ export class SwingverseEngine {
     this.scene.add(this.cityVisuals.group);
 
     // Lively Bangladeshi Street Traffic along Begum Rokeya Sarani
-    this.traffic = createDhakaTrafficSystem();
+    this.traffic = createDhakaTrafficSystem(this.cityVisuals.pbr);
     this.scene.add(this.traffic.group);
 
     // Old Tejgaon Airfield (Apron, Taxiways, 4 H Helipads, Parked Planes & Helis) + Dhaka Skies Aviation
@@ -842,6 +843,7 @@ export class SwingverseEngine {
     this.camera.far = cameraFar;
     this.camera.updateProjectionMatrix();
 
+    this.skyEnv.applyGraphicsConfig(cfg, cameraFar, this.scene);
     this.cityVisuals.applyGraphicsConfig(cfg);
     this.aviation.applyGraphicsConfig(cfg);
     this.traffic.setQuality(quality);
@@ -878,13 +880,28 @@ export class SwingverseEngine {
   private applyHorizonFog(): void {
     const { near, far } = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
     if (this.atmosphereMode === 'illusion') {
+      this._bgColor.setHex(0x0b4f3a);
       this.scene.fog = new THREE.Fog(0x0b4f3a, 18, Math.min(220, Math.round(far * 0.45)));
-    } else if (this.atmosphereMode === 'battleworld') {
-      this.scene.fog = new THREE.Fog(0xfef3c7, near, far);
     } else {
-      const preset = SKY_PRESETS[this.skyPresetId];
-      this.scene.fog = new THREE.Fog(preset.fogColor, near, far);
+      const fogHex = this.skyEnv.getFogColorHex();
+      this._bgColor.set(fogHex);
+      this.scene.fog = new THREE.Fog(fogHex, near, far);
     }
+  }
+
+  private syncSunLightDirection(): void {
+    this.skyEnv.getSunDirection(this._sunDir);
+    const px = this.player ? this.player.pos.x : 0;
+    const py = this.player ? this.player.pos.y : 0;
+    const pz = this.player ? this.player.pos.z : 0;
+    this.keyLight.position.set(
+      px + this._sunDir.x * 240,
+      py + Math.max(58, this._sunDir.y * 240),
+      pz + this._sunDir.z * 240,
+    );
+    this.keyLight.target.position.set(px, py, pz);
+    this.keyLight.target.updateMatrixWorld();
+    this.rimLight.position.set(-this._sunDir.x * 190, 175, -this._sunDir.z * 190);
   }
 
   public placeCustomCheckpoint(): number {
@@ -977,9 +994,7 @@ export class SwingverseEngine {
 
   private applySkyPreset(skyId: SkyPresetId): void {
     const preset = SKY_PRESETS[skyId];
-    if (this.skyTexture) this.skyTexture.dispose();
-    this.skyTexture = createPaintedSkyTexture(preset);
-    this.scene.background = this.skyTexture;
+    this.skyEnv.applyMode(skyId, this.scene);
     this.applyHorizonFog();
 
     this.keyLight.color.setHex(preset.keyLightColor);
@@ -988,6 +1003,8 @@ export class SwingverseEngine {
     this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
     this.hemiLight.intensity = preset.hemiIntensity;
     this.rimLight.color.setHex(preset.rimLightColor);
+    this.rimLight.intensity = skyId === 'night' ? 0.5 : skyId === 'sunset' ? 0.92 : 0.78;
+    this.syncSunLightDirection();
 
     this.cityVisuals.applyLightingMood(preset);
     this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
@@ -1013,34 +1030,20 @@ export class SwingverseEngine {
     this.atmosphereMode = desiredMode;
 
     if (desiredMode === 'battleworld') {
-      if (this.skyTexture) this.skyTexture.dispose();
-      this.skyTexture = createPaintedSkyTexture({
-        ...SKY_PRESETS.day,
-        zenith: '#2e2545',
-        midSky: '#b48a3e',
-        horizon: '#fffbeb',
-        sunCore: '#ffffff',
-        sunHalo: '#fef08a',
-        fogColor: '#fef3c7',
-        fogDensity: 0.00145,
-        keyLightColor: 0xfff8dc,
-        keyLightIntensity: 2.6,
-        hemiSkyColor: 0xfef9c3,
-        hemiGroundColor: 0x475569,
-        hemiIntensity: 1.35,
-        rimLightColor: 0xfde047,
-        isNight: false,
-      });
-      this.scene.background = this.skyTexture;
+      this.skyEnv.applyMode('battleworld', this.scene);
       this.applyHorizonFog();
       this.keyLight.color.setHex(0xfff8dc);
       this.keyLight.intensity = 2.6;
       this.hemiLight.color.setHex(0xfef9c3);
+      this.hemiLight.groundColor.setHex(0x475569);
       this.hemiLight.intensity = 1.35;
       this.rimLight.color.setHex(0xfde047);
+      this.rimLight.intensity = 1.0;
+      this.syncSunLightDirection();
     } else if (desiredMode === 'illusion') {
       this.applyHorizonFog();
       this.rimLight.color.setHex(0x22ff99);
+      this.rimLight.intensity = 0.95;
     } else {
       this.applySkyPreset(this.skyPresetId);
     }
@@ -1453,6 +1456,7 @@ export class SwingverseEngine {
     );
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camTarget);
+    this.skyEnv.update(this.camera.position, 0);
   }
 
   private updateCamera(dt: number): void {
@@ -2311,12 +2315,12 @@ export class SwingverseEngine {
       this.shadowDisc.position.set(this.player.pos.x, this.player.pos.y + 0.06, this.player.pos.z);
     }
 
-    // Keep shadow frustum centered near Spider-Man for crisp rooftop & street shadows anywhere in Dhaka
+    // Keep directional sun/moon shadow frustum aligned with the visible sky dome sun/moon
     if (this.keyLight.castShadow) {
       this.keyLight.position.set(
-        this.player.pos.x - 180,
-        this.player.pos.y + 130,
-        this.player.pos.z - 120,
+        this.player.pos.x + this._sunDir.x * 240,
+        this.player.pos.y + Math.max(58, this._sunDir.y * 240),
+        this.player.pos.z + this._sunDir.z * 240,
       );
       this.keyLight.target.position.set(this.player.pos.x, this.player.pos.y, this.player.pos.z);
       this.keyLight.target.updateMatrixWorld();
@@ -2325,6 +2329,7 @@ export class SwingverseEngine {
     this.updateWebVisuals();
     this.updateParticles(dt);
     this.updateCamera(dt);
+    this.skyEnv.update(this.camera.position, dt);
 
     // GTA-style 280m spatial chunk streaming & strict behind-camera frustum culling (zero GC)
     this.updateChunkStreaming();
@@ -2381,8 +2386,7 @@ export class SwingverseEngine {
     this.spiderMan.dispose();
     this.audio.dispose();
 
-    if (this.envTexture) this.envTexture.dispose();
-    if (this.skyTexture) this.skyTexture.dispose();
+    this.skyEnv.dispose();
     this.webLineA.geometry.dispose();
     (this.webLineA.material as THREE.Material).dispose();
     this.webLineB.geometry.dispose();

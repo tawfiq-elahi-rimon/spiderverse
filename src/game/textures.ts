@@ -98,6 +98,7 @@ export function createFacadeTextureSet(
   normalMap: THREE.DataTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  aoMap: THREE.CanvasTexture;
 } {
   const isGlass = paletteIndex === 5;
   const p = DHAKA_PALETTES[paletteIndex % DHAKA_PALETTES.length];
@@ -126,6 +127,11 @@ export function createFacadeTextureSet(
   roughCanvas.height = h;
   const rctx = roughCanvas.getContext('2d')!;
 
+  const aoCanvas = document.createElement('canvas');
+  aoCanvas.width = w;
+  aoCanvas.height = h;
+  const actx = aoCanvas.getContext('2d')!;
+
   // Seamless vertical base tone (identical top & bottom so tall skyscrapers have zero repeat seams)
   const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
   baseGrad.addColorStop(0, p.baseHex);
@@ -140,9 +146,13 @@ export function createFacadeTextureSet(
   bctx.fillStyle = '#969696';
   bctx.fillRect(0, 0, w, h);
 
-  // Base roughness: matte concrete/plaster (~0.86 -> rgb 220), spandrel frame (~0.76 -> rgb 194)
-  rctx.fillStyle = isGlass ? '#c2c2c2' : '#dcdcdc';
+  // Base roughness: matte concrete/plaster (~0.88 -> rgb 224), glass-tower spandrel frame (~0.78 -> rgb 199)
+  rctx.fillStyle = isGlass ? '#c7c7c7' : '#e0e0e0';
   rctx.fillRect(0, 0, w, h);
+
+  // Base AO: clean unoccluded white
+  actx.fillStyle = '#ffffff';
+  actx.fillRect(0, 0, w, h);
 
   // Subtle multi-octave FBM concrete/plaster grain & monsoon weathering (wrapped cleanly)
   if (!isGlass) {
@@ -178,8 +188,8 @@ export function createFacadeTextureSet(
       const rh = 10 + rand() * 36;
       ctx.fillStyle = rand() > 0.5 ? 'rgba(42, 36, 32, 0.045)' : 'rgba(250, 245, 236, 0.045)';
       ctx.fillRect(rx, ry, rw, rh);
-      // Slight roughness variation on weathered plaster patches (0.80 - 0.92)
-      rctx.fillStyle = rand() > 0.5 ? '#d0d0d0' : '#e8e8e8';
+      // Matte weathered plaster roughness variation (0.83 - 0.94 -> #d4 - #f0)
+      rctx.fillStyle = rand() > 0.5 ? '#d4d4d4' : '#efefef';
       rctx.fillRect(rx, ry, rw, rh);
     }
   }
@@ -189,7 +199,7 @@ export function createFacadeTextureSet(
   const cellW = w / cols;
   const cellH = h / rows;
 
-  // Subtle vertical structural concrete pilasters between bays
+  // Subtle vertical structural concrete pilasters between bays + corner crevice AO
   for (let c = 0; c <= cols; c++) {
     const px = c * cellW;
     ctx.fillStyle = isGlass ? 'rgba(18, 28, 38, 0.62)' : 'rgba(48, 42, 38, 0.14)';
@@ -200,9 +210,16 @@ export function createFacadeTextureSet(
     }
     bctx.fillStyle = '#c8c8c8';
     bctx.fillRect(px - 1.5, 0, 3, h);
+    rctx.fillStyle = isGlass ? '#9e9e9e' : '#e6e6e6';
+    rctx.fillRect(px - 1.5, 0, 3, h);
+
+    // Subtle pilaster vertical corner AO seam
+    actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.16)' : 'rgba(0, 0, 0, 0.14)';
+    actx.fillRect(px - 2.5, 0, 1.4, h);
+    actx.fillRect(px + 1.5, 0, 1.4, h);
   }
 
-  // Floor concrete slab bands + subtle drop shadow underneath each slab
+  // Floor concrete slab bands + subtle drop shadow underneath each slab + crevice AO
   for (let r = 0; r < rows; r++) {
     const y = r * cellH;
     ctx.fillStyle = isGlass ? 'rgba(20, 32, 44, 0.78)' : 'rgba(246, 240, 232, 0.22)';
@@ -211,11 +228,18 @@ export function createFacadeTextureSet(
     ctx.fillRect(0, y + 2.5, w, 2);
     bctx.fillStyle = '#e2e2e2';
     bctx.fillRect(0, y, w, 3.5);
-    rctx.fillStyle = '#e4e4e4';
+    rctx.fillStyle = isGlass ? '#b8b8b8' : '#e8e8e8';
     rctx.fillRect(0, y, w, 4);
+
+    // Architectural underside slab crevice AO (fades downward 5px below slab band)
+    const slabAo = actx.createLinearGradient(0, y + 2, 0, y + 7.5);
+    slabAo.addColorStop(0, isGlass ? 'rgba(0, 0, 0, 0.26)' : 'rgba(0, 0, 0, 0.30)');
+    slabAo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    actx.fillStyle = slabAo;
+    actx.fillRect(0, y + 2, w, 5.5);
   }
 
-  // Windows & Dhaka Balconies with recessed reveal depth & lower glass roughness
+  // Windows & Dhaka Balconies: smooth glossy glass (0.10-0.18) vs matte concrete (0.82-0.94) + recess AO
   for (let r = 0; r < rows; r++) {
     const floorLitBias = 0.22 + ((r % 7) / 7) * 0.16;
     for (let c = 0; c < cols; c++) {
@@ -235,18 +259,18 @@ export function createFacadeTextureSet(
         // Deep shadowed Dhaka balcony recess
         ctx.fillStyle = 'rgba(18, 17, 22, 0.68)';
         ctx.fillRect(wx - 2, wy - 1, ww + 4, wh + 2);
-        // Inner doorway glass inside balcony
+        // Inner doorway glass inside balcony — smooth glossy glass roughness (~0.15-0.18 -> #26-#2e)
         if (isWarmLit) {
           ctx.fillStyle = p.windowWarmHex;
           ctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
           ectx.fillStyle = '#f2ae60';
           ectx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-          rctx.fillStyle = '#5c5c5c';
+          rctx.fillStyle = '#282828';
           rctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
         } else {
           ctx.fillStyle = p.windowDarkHex;
           ctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-          rctx.fillStyle = '#606060';
+          rctx.fillStyle = '#2e2e2e';
           rctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
         }
         // Concrete balcony parapet + top coping highlight + vertical steel grille bars
@@ -262,8 +286,20 @@ export function createFacadeTextureSet(
         bctx.fillRect(wx - 2, wy, ww + 4, wh * 0.55);
         bctx.fillStyle = '#e8e8e8';
         bctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
-        rctx.fillStyle = '#dedede';
+        // Matte concrete balcony parapet (~0.88 -> #e0e0e0)
+        rctx.fillStyle = '#e2e2e2';
         rctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
+
+        // Deep balcony alcove AO (strongest under top overhang & side walls, softer lower down)
+        const balcAo = actx.createLinearGradient(wx, wy - 1, wx, wy + wh * 0.56);
+        balcAo.addColorStop(0, 'rgba(0, 0, 0, 0.54)');
+        balcAo.addColorStop(0.45, 'rgba(0, 0, 0, 0.28)');
+        balcAo.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
+        actx.fillStyle = balcAo;
+        actx.fillRect(wx - 2, wy - 1, ww + 4, wh * 0.57);
+        // Subtle crevice right beneath balcony parapet bottom edge
+        actx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+        actx.fillRect(wx - 3, wy + wh, ww + 6, 2.5);
       } else {
         // Window glass pane fill
         if (isWarmLit) {
@@ -305,11 +341,32 @@ export function createFacadeTextureSet(
           ctx.fillRect(wx - 1, wy + wh, ww + 2, 2);
         }
 
-        // Recessed window bump (dark = recessed inward) & lower subtle glass roughness (~0.30-0.38)
+        // Recessed window bump (dark = recessed inward)
         bctx.fillStyle = '#303030';
         bctx.fillRect(wx, wy, ww, wh);
-        rctx.fillStyle = isGlass ? '#525252' : '#5e5e5e';
+
+        // High-contrast glossy window glass roughness:
+        // Curtain-wall glass towers ~0.11-0.14 (#1d-#24), residential/commercial panes ~0.14-0.18 (#24-#2e)
+        rctx.fillStyle = isGlass
+          ? (isSkyReflect ? '#1c1c1c' : '#242424')
+          : (isSkyReflect ? '#242424' : '#2c2c2c');
         rctx.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
+        // Mullion frame bars slightly rougher than glass (~0.45 -> #73)
+        rctx.fillStyle = '#737373';
+        rctx.fillRect(wx + 1, wy + wh * 0.52, ww - 2, 1.4);
+        rctx.fillRect(wx + ww * 0.5 - 0.6, wy + 1, 1.2, wh - 2);
+
+        // Window frame & recess crevice AO (strong top chajja overhang + inner frame perimeter)
+        actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.44)';
+        actx.fillRect(wx - 1, wy - 0.5, ww + 2, 3.2);
+        actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.32)';
+        actx.fillRect(wx - 1, wy, 2.2, wh);
+        actx.fillRect(wx + ww - 1.2, wy, 2.2, wh);
+        if (!isGlass) {
+          // Soft shadow under concrete window sill
+          actx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+          actx.fillRect(wx - 1, wy + wh, ww + 2, 2.2);
+        }
       }
     }
   }
@@ -327,6 +384,7 @@ export function createFacadeTextureSet(
   emissiveMap.anisotropy = maxAnisotropy;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = maxAnisotropy;
@@ -343,11 +401,18 @@ export function createFacadeTextureSet(
   );
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.anisotropy = maxAnisotropy;
 
-  return { map, emissiveMap, normalMap, bumpMap, roughnessMap };
+  const aoMap = new THREE.CanvasTexture(aoCanvas);
+  aoMap.colorSpace = THREE.NoColorSpace;
+  aoMap.wrapS = THREE.RepeatWrapping;
+  aoMap.wrapT = THREE.RepeatWrapping;
+  aoMap.anisotropy = maxAnisotropy;
+
+  return { map, emissiveMap, normalMap, bumpMap, roughnessMap, aoMap };
 }
 
 const DHAKA_SHOPS = [

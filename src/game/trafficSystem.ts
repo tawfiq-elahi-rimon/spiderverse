@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PLAYER_SAFETY_BUBBLE_M } from './chunkStreaming';
 import { getCorridorCenterX, getCorridorTangentYaw } from './courses';
+import { createRadialAoTexture, type DhakaPbrTextureSet } from './pbrTextures';
 import type { GraphicsQuality, VehicleCollider } from './types';
 
 interface MovingVehicle {
@@ -60,7 +61,7 @@ const TOTAL_LIT_VEHICLES = MAX_BUSES + MAX_CNGS + MAX_CARS + MAX_BIKES;
  * - Private sedans & nimble Dhaka motorcycles
  * - Headlights & brake lights that brighten dynamically at Sunset & Night
  */
-export function createDhakaTrafficSystem(): DhakaTrafficSystem {
+export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTrafficSystem {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -70,7 +71,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   // --- 1. Dhaka City Buses ---
   const busGeo = new THREE.BoxGeometry(2.55, 2.95, 10.4);
-  const busMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.16 });
+  const busMat = new THREE.MeshStandardMaterial({ roughness: 0.26, metalness: 0.22, envMapIntensity: 1.0 });
   const busMesh = new THREE.InstancedMesh(busGeo, busMat, MAX_BUSES);
   const busColors = [0x1c75bc, 0xd93829, 0xe87a24, 0x16804a, 0x2268a8, 0xc92a42];
   for (let i = 0; i < MAX_BUSES; i++) {
@@ -86,8 +87,9 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     color: 0x1d2b3a,
     emissive: 0xffd28a,
     emissiveIntensity: 0.14,
-    roughness: 0.25,
-    metalness: 0.45,
+    roughness: 0.16,
+    metalness: 0.52,
+    envMapIntensity: 1.15,
   });
   const busWinMesh = new THREE.InstancedMesh(busWinGeo, busWinMat, MAX_BUSES);
   busWinMesh.frustumCulled = false;
@@ -95,7 +97,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   // --- 2. Iconic Dhaka Green CNG Auto-Rickshaws ---
   const cngGeo = new THREE.BoxGeometry(1.48, 1.55, 2.85);
-  const cngMat = new THREE.MeshStandardMaterial({ color: 0x16934f, roughness: 0.38, metalness: 0.2 });
+  const cngMat = new THREE.MeshStandardMaterial({ color: 0x16934f, roughness: 0.26, metalness: 0.24, envMapIntensity: 1.0 });
   const cngMesh = new THREE.InstancedMesh(cngGeo, cngMat, MAX_CNGS);
   for (let i = 0; i < MAX_CNGS; i++) {
     colorTmp.setHex(i % 4 === 0 ? 0x1ca35a : 0x128243);
@@ -106,20 +108,20 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   group.add(cngMesh);
 
   const cngRoofGeo = new THREE.BoxGeometry(1.52, 0.36, 2.25);
-  const cngRoofMat = new THREE.MeshStandardMaterial({ color: 0x1d2622, roughness: 0.82 });
+  const cngRoofMat = new THREE.MeshStandardMaterial({ color: 0x1d2622, roughness: 0.88, metalness: 0.04, envMapIntensity: 0.25 });
   const cngRoofMesh = new THREE.InstancedMesh(cngRoofGeo, cngRoofMat, MAX_CNGS);
   cngRoofMesh.frustumCulled = false;
   group.add(cngRoofMesh);
 
   // --- 3. Colorful Hooded Dhaka Pedal Rickshaws (Outer Slow Lanes) ---
   const rickBaseGeo = new THREE.BoxGeometry(1.15, 0.82, 2.15);
-  const rickBaseMat = new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.72 });
+  const rickBaseMat = new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.86, metalness: 0.08, envMapIntensity: 0.25 });
   const rickBaseMesh = new THREE.InstancedMesh(rickBaseGeo, rickBaseMat, MAX_RICKSHAWS);
   rickBaseMesh.frustumCulled = false;
   group.add(rickBaseMesh);
 
   const rickHoodGeo = new THREE.BoxGeometry(1.22, 0.92, 1.18);
-  const rickHoodMat = new THREE.MeshStandardMaterial({ roughness: 0.52, metalness: 0.08 });
+  const rickHoodMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.04, envMapIntensity: 0.35 });
   const rickHoodMesh = new THREE.InstancedMesh(rickHoodGeo, rickHoodMat, MAX_RICKSHAWS);
   const rickColors = [0xe63946, 0xf59e0b, 0x2563eb, 0x10b981, 0xec4899, 0x8b5cf6];
   for (let i = 0; i < MAX_RICKSHAWS; i++) {
@@ -132,7 +134,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   // --- 4. Dhaka Motorcycles ---
   const bikeGeo = new THREE.BoxGeometry(0.68, 1.18, 2.05);
-  const bikeMat = new THREE.MeshStandardMaterial({ roughness: 0.36, metalness: 0.45 });
+  const bikeMat = new THREE.MeshStandardMaterial({ roughness: 0.24, metalness: 0.48, envMapIntensity: 1.0 });
   const bikeMesh = new THREE.InstancedMesh(bikeGeo, bikeMat, MAX_BIKES);
   const bikeColors = [0xdc2626, 0x1e293b, 0x0284c7, 0xf8fafc, 0x111827];
   for (let i = 0; i < MAX_BIKES; i++) {
@@ -145,7 +147,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   // --- 5. Urban Sedans / Private Cars (moving + parked) ---
   const carGeo = new THREE.BoxGeometry(1.88, 1.12, 4.45);
-  const carMat = new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.42 });
+  const carMat = new THREE.MeshStandardMaterial({ roughness: 0.22, metalness: 0.46, envMapIntensity: 1.05 });
   const carMesh = new THREE.InstancedMesh(carGeo, carMat, MAX_CARS + MAX_PARKED);
   const carColors = [0xeef2f6, 0xb8c4d0, 0x3b4859, 0x992b32, 0x264873, 0xd4b678, 0x262933];
   for (let i = 0; i < MAX_CARS + MAX_PARKED; i++) {
@@ -157,7 +159,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   group.add(carMesh);
 
   const carCabinGeo = new THREE.BoxGeometry(1.56, 0.62, 2.25);
-  const carCabinMat = new THREE.MeshStandardMaterial({ color: 0x1e2838, roughness: 0.2, metalness: 0.6 });
+  const carCabinMat = new THREE.MeshStandardMaterial({ color: 0x1e2838, roughness: 0.14, metalness: 0.62, envMapIntensity: 1.15 });
   const carCabinMesh = new THREE.InstancedMesh(carCabinGeo, carCabinMat, MAX_CARS + MAX_PARKED);
   carCabinMesh.frustumCulled = false;
   group.add(carCabinMesh);
@@ -171,6 +173,24 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
   headlightMesh.frustumCulled = false;
   taillightMesh.frustumCulled = false;
   group.add(headlightMesh, taillightMesh);
+
+  // --- 7. Zero-Lag Pooled Under-Vehicle Contact AO Discs (moving + parked) ---
+  const TOTAL_AO_SLOTS = MAX_BUSES + MAX_CNGS + MAX_CARS + MAX_RICKSHAWS + MAX_BIKES + MAX_PARKED;
+  const ownsAoTex = !pbr;
+  const vehicleAoTex = pbr ? pbr.radialAoMap : createRadialAoTexture(64);
+  const vehicleAoGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const vehicleAoMat = new THREE.MeshBasicMaterial({
+    map: vehicleAoTex,
+    transparent: true,
+    opacity: 0.80,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  const vehicleAoMesh = new THREE.InstancedMesh(vehicleAoGeo, vehicleAoMat, TOTAL_AO_SLOTS);
+  vehicleAoMesh.frustumCulled = false;
+  group.add(vehicleAoMesh);
 
   disposables.push(
     busGeo,
@@ -194,7 +214,10 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     lightGeo,
     headMat,
     tailMat,
+    vehicleAoGeo,
+    vehicleAoMat,
   );
+  if (ownsAoTex) disposables.push(vehicleAoTex);
 
   const vehicles: MovingVehicle[] = [];
   const laneOffsetsWest = [-5.8, -9.8, -13.6]; // Northbound (-Z)
@@ -298,7 +321,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     });
   }
 
-  // Static parked roadside vehicles lining Begum Rokeya Sarani curbs
+  // Static parked roadside vehicles lining Begum Rokeya Sarani curbs (+ contact AO pads)
   for (let i = 0; i < MAX_PARKED; i++) {
     const side = i % 2 === 0 ? -1 : 1;
     const z = -1050 + i * 58 + (i % 3) * 7;
@@ -315,6 +338,11 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     dummy.position.set(x, 1.38, z);
     dummy.updateMatrix();
     carCabinMesh.setMatrixAt(MAX_CARS + i, dummy.matrix);
+
+    dummy.position.set(x, 0.066, z);
+    dummy.scale.set(2.8, 1, 5.6);
+    dummy.updateMatrix();
+    vehicleAoMesh.setMatrixAt(vehicles.length + i, dummy.matrix);
   }
 
   let activeRatio = 1.0;
@@ -366,6 +394,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   const setQuality = (quality: GraphicsQuality): void => {
     activeRatio = quality === 'high' ? 1.0 : quality === 'medium' ? 0.65 : 0.35;
+    vehicleAoMesh.visible = quality !== 'low';
   };
 
   const setLightingMood = (isNightOrSunset: boolean): void => {
@@ -376,7 +405,12 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
   const _cullSphere = new THREE.Sphere(new THREE.Vector3(), 6.5);
 
-  const hideVehicleSlot = (v: MovingVehicle, hasLights: boolean, litIdx: number): void => {
+  const hideVehicleSlot = (
+    v: MovingVehicle,
+    vehicleIndex: number,
+    hasLights: boolean,
+    litIdx: number,
+  ): void => {
     if (v.kind === 'bus') {
       busMesh.setMatrixAt(v.slotIndex, zeroMat);
       busWinMesh.setMatrixAt(v.slotIndex, zeroMat);
@@ -392,6 +426,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
       carMesh.setMatrixAt(v.slotIndex, zeroMat);
       carCabinMesh.setMatrixAt(v.slotIndex, zeroMat);
     }
+    vehicleAoMesh.setMatrixAt(vehicleIndex, zeroMat);
     if (hasLights) {
       headlightMesh.setMatrixAt(litIdx, zeroMat);
       taillightMesh.setMatrixAt(litIdx, zeroMat);
@@ -428,7 +463,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
       if (!active) {
         if (!v.visuallyCulled) {
-          hideVehicleSlot(v, hasLights, litIdx);
+          hideVehicleSlot(v, i, hasLights, litIdx);
           v.visuallyCulled = true;
         }
         if (hasLights) litIdx++;
@@ -500,7 +535,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
 
       if (shouldCullVisual) {
         if (!v.visuallyCulled) {
-          hideVehicleSlot(v, hasLights, litIdx);
+          hideVehicleSlot(v, i, hasLights, litIdx);
           v.visuallyCulled = true;
         }
         if (hasLights) litIdx++;
@@ -556,6 +591,13 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
         carCabinMesh.setMatrixAt(v.slotIndex, dummy.matrix);
       }
 
+      // Ground-contact AO shadow disc directly beneath moving vehicle (zero allocations)
+      dummy.position.set(x, 0.066, v.z);
+      dummy.rotation.set(0, heading, 0);
+      dummy.scale.set(v.width * 1.48, 1, v.length * 1.26);
+      dummy.updateMatrix();
+      vehicleAoMesh.setMatrixAt(i, dummy.matrix);
+
       if (hasLights) {
         const halfLen = v.length * 0.5 + 0.05;
         const lightY = v.kind === 'bus' ? 0.95 : 0.68;
@@ -586,6 +628,7 @@ export function createDhakaTrafficSystem(): DhakaTrafficSystem {
     carCabinMesh.instanceMatrix.needsUpdate = true;
     headlightMesh.instanceMatrix.needsUpdate = true;
     taillightMesh.instanceMatrix.needsUpdate = true;
+    vehicleAoMesh.instanceMatrix.needsUpdate = true;
   };
 
   update(0, 0);

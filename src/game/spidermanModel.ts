@@ -956,6 +956,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       emissiveIntensity: 0,
       roughness: 0.5,
       metalness: 0.12,
+      envMapIntensity: 0.65,
     }),
   );
 
@@ -967,6 +968,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       emissiveIntensity: 0,
       roughness: 0.52,
       metalness: 0.12,
+      envMapIntensity: 0.65,
     }),
   );
 
@@ -975,6 +977,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#d9262e',
       roughness: 0.42,
       metalness: 0.14,
+      envMapIntensity: 0.65,
     }),
   );
 
@@ -983,6 +986,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#262c35',
       roughness: 0.44,
       metalness: 0.12,
+      envMapIntensity: 0.65,
     }),
   );
 
@@ -991,6 +995,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#1e468a',
       roughness: 0.56,
       metalness: 0.1,
+      envMapIntensity: 0.65,
     }),
   );
 
@@ -999,6 +1004,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#64b2f0',
       roughness: 0.3,
       metalness: 0.45,
+      envMapIntensity: 0.95,
     }),
   );
 
@@ -1007,14 +1013,16 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#181d26',
       roughness: 0.48,
       metalness: 0.35,
+      envMapIntensity: 0.95,
     }),
   );
 
   const soleMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: '#eceff4',
-      roughness: 0.72,
-      metalness: 0.05,
+      roughness: 0.88,
+      metalness: 0.02,
+      envMapIntensity: 0.2,
     }),
   );
 
@@ -1025,6 +1033,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       emissiveIntensity: 0,
       roughness: 0.12,
       metalness: 0.85,
+      envMapIntensity: 1.15,
     }),
   );
 
@@ -1033,8 +1042,9 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#f8fafc',
       emissive: new THREE.Color('#e2f6ff'),
       emissiveIntensity: 0.55,
-      roughness: 0.15,
-      metalness: 0.25,
+      roughness: 0.14,
+      metalness: 0.28,
+      envMapIntensity: 1.15,
     }),
   );
 
@@ -1043,8 +1053,9 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       color: '#161b24',
       emissive: new THREE.Color('#000000'),
       emissiveIntensity: 0,
-      roughness: 0.28,
-      metalness: 0.45,
+      roughness: 0.22,
+      metalness: 0.48,
+      envMapIntensity: 0.95,
     }),
   );
 

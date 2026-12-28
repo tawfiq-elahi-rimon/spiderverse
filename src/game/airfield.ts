@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TEJGAON_RUNWAY } from './courses';
 import type { GraphicsQualityConfig } from './graphicsConfig';
-import type { DhakaPbrTextureSet } from './pbrTextures';
+import { createRadialAoTexture, type DhakaPbrTextureSet } from './pbrTextures';
 
 /** Apron, taxiway links, parking stands and helipads east of the runway (runway-local space). */
 
@@ -35,8 +35,10 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
 
   const apronAlbedo = pbr ? pbr.cloneRepeat(pbr.concreteAlbedo, 6, 15) : null;
   const apronNormal = pbr ? pbr.cloneRepeat(pbr.concreteNormal, 6, 15) : null;
+  const apronRoughness = pbr ? pbr.cloneRepeat(pbr.concreteRoughness, 6, 15) : null;
   const padAlbedo = pbr ? pbr.cloneRepeat(pbr.concreteAlbedo, 2, 2) : null;
   const padNormal = pbr ? pbr.cloneRepeat(pbr.concreteNormal, 2, 2) : null;
+  const padRoughness = pbr ? pbr.cloneRepeat(pbr.concreteRoughness, 2, 2) : null;
 
   const concrete = track(
     new THREE.MeshStandardMaterial({
@@ -44,8 +46,10 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
       map: apronAlbedo,
       normalMap: apronNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.86,
+      roughnessMap: apronRoughness,
+      roughness: apronRoughness ? 1.0 : 0.86,
       metalness: 0.03,
+      envMapIntensity: 0.35,
     }),
   );
   const padMat = track(
@@ -54,8 +58,10 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
       map: padAlbedo,
       normalMap: padNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.82,
+      roughnessMap: padRoughness,
+      roughness: padRoughness ? 1.0 : 0.82,
       metalness: 0.04,
+      envMapIntensity: 0.35,
     }),
   );
   const yellow = track(
@@ -113,14 +119,57 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
     slab(white, pad.x, PAD_Y + 0.002, pad.z, 5.4, 1.6);
   }
 
+  // Zero-lag feathered contact AO shadow pads beneath parked wideBody, turboprop & 2 helicopters
+  const aoTex = pbr ? pbr.radialAoMap : track(createRadialAoTexture(64));
+  const aoMat = track(
+    new THREE.MeshBasicMaterial({
+      map: aoTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -3,
+    }),
+  );
+  const contactAoGroup = new THREE.Group();
+  const addAoPad = (x: number, y: number, z: number, w: number, d: number) => {
+    const mesh = new THREE.Mesh(unit, aoMat);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, 1, d);
+    contactAoGroup.add(mesh);
+  };
+  // Stand 0: parked wideBody (facing -X -> fuselage along X, swept wingspan along Z)
+  addAoPad(PARKING_STANDS[0].x + 2, 0.118, PARKING_STANDS[0].z, 44, 12.5);
+  addAoPad(PARKING_STANDS[0].x - 1, 0.119, PARKING_STANDS[0].z, 16, 40);
+  // Stand 2: parked turboprop
+  addAoPad(PARKING_STANDS[2].x + 0.5, 0.118, PARKING_STANDS[2].z, 13.5, 5.4);
+  addAoPad(PARKING_STANDS[2].x - 0.5, 0.119, PARKING_STANDS[2].z, 5.8, 16.5);
+  // Helipads 1 & 3: permanently parked helicopters
+  for (const padIdx of [1, 3]) {
+    const pad = HELIPADS[padIdx];
+    addAoPad(pad.x + 1.5, PAD_Y + 0.012, pad.z, 11.5, 8.8);
+  }
+  group.add(contactAoGroup);
+
   let currentPbrEnabled = true;
+  let currentContactAoEnabled = true;
   const applyGraphicsConfig = (cfg: GraphicsQualityConfig) => {
-    if (cfg.enablePBRMaps === currentPbrEnabled) return;
-    currentPbrEnabled = cfg.enablePBRMaps;
-    concrete.normalMap = cfg.enablePBRMaps ? apronNormal : null;
-    concrete.needsUpdate = true;
-    padMat.normalMap = cfg.enablePBRMaps ? padNormal : null;
-    padMat.needsUpdate = true;
+    if (cfg.enablePBRMaps !== currentPbrEnabled) {
+      currentPbrEnabled = cfg.enablePBRMaps;
+      concrete.normalMap = cfg.enablePBRMaps ? apronNormal : null;
+      concrete.roughnessMap = cfg.enablePBRMaps ? apronRoughness : null;
+      concrete.roughness = cfg.enablePBRMaps && apronRoughness ? 1.0 : 0.86;
+      concrete.needsUpdate = true;
+      padMat.normalMap = cfg.enablePBRMaps ? padNormal : null;
+      padMat.roughnessMap = cfg.enablePBRMaps ? padRoughness : null;
+      padMat.roughness = cfg.enablePBRMaps && padRoughness ? 1.0 : 0.82;
+      padMat.needsUpdate = true;
+    }
+    if (cfg.enableContactAO !== currentContactAoEnabled) {
+      currentContactAoEnabled = cfg.enableContactAO;
+      contactAoGroup.visible = cfg.enableContactAO;
+    }
   };
 
   return { group, applyGraphicsConfig, dispose: () => disposables.forEach((d) => d.dispose()) };

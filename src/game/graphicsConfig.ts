@@ -7,6 +7,10 @@ export interface GraphicsQualityConfig {
   chunkDrawRadius: number;
   textureAnisotropy: number;
   enablePBRMaps: boolean;
+  aoMapIntensity: number;
+  enableContactAO: boolean;
+  environmentIntensity: number;
+  enableSkyClouds: boolean;
   enableSoftShadows: boolean;
   enablePlanarReflections: boolean;
   enableSubsurfaceGlow: boolean;
@@ -27,6 +31,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     chunkDrawRadius: 1150,
     textureAnisotropy: 8,
     enablePBRMaps: true,
+    aoMapIntensity: 0.8,
+    enableContactAO: true,
+    environmentIntensity: 1.0,
+    enableSkyClouds: true,
     enableSoftShadows: true,
     enablePlanarReflections: true,
     enableSubsurfaceGlow: true,
@@ -42,6 +50,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     chunkDrawRadius: 820,
     textureAnisotropy: 4,
     enablePBRMaps: true,
+    aoMapIntensity: 0.55,
+    enableContactAO: true,
+    environmentIntensity: 0.75,
+    enableSkyClouds: true,
     enableSoftShadows: true,
     enablePlanarReflections: false,
     enableSubsurfaceGlow: true,
@@ -57,6 +69,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     chunkDrawRadius: 560,
     textureAnisotropy: 1,
     enablePBRMaps: false,
+    aoMapIntensity: 0.0,
+    enableContactAO: false,
+    environmentIntensity: 0.0,
+    enableSkyClouds: false,
     enableSoftShadows: false,
     enablePlanarReflections: false,
     enableSubsurfaceGlow: false,

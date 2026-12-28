@@ -169,15 +169,20 @@ export function buildCityScene(
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const cityTextures: THREE.Texture[] = [];
-  const pbrNormalBindings: Array<{
+  const pbrSurfaceBindings: Array<{
     mat: THREE.MeshStandardMaterial;
     normalMap: THREE.Texture;
+    roughnessMap?: THREE.Texture;
+    fallbackRoughness: number;
   }> = [];
+  const contactAoMeshes: THREE.Object3D[] = [];
 
   const initialAniso = Math.min(8, Math.max(1, maxAnisotropy));
   const pbr = createDhakaPbrTextureSet(initialAniso);
   disposables.push(pbr);
   let currentPbrEnabled = true;
+  let currentAoIntensity = 0.8;
+  let currentContactAoEnabled = true;
   let currentAnisotropy = initialAniso;
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
@@ -196,8 +201,14 @@ export function buildCityScene(
   const bindNormal = (
     mat: THREE.MeshStandardMaterial,
     normalMap: THREE.Texture,
+    roughnessMap?: THREE.Texture,
+    fallbackRoughness = mat.roughness,
   ): THREE.MeshStandardMaterial => {
-    pbrNormalBindings.push({ mat, normalMap });
+    if (roughnessMap) {
+      mat.roughnessMap = roughnessMap;
+      mat.roughness = 1.0;
+    }
+    pbrSurfaceBindings.push({ mat, normalMap, roughnessMap, fallbackRoughness });
     return mat;
   };
 
@@ -276,6 +287,7 @@ export function buildCityScene(
       map: streetTex,
       roughness: 0.92,
       metalness: 0.03,
+      envMapIntensity: 0.25,
     }),
   );
   const groundDisc = new THREE.Mesh(
@@ -296,11 +308,14 @@ export function buildCityScene(
         map: roadTex,
         normalMap: roadAsphaltNormal,
         normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.68,
-        metalness: 0.06,
+        roughness: 0.72,
+        metalness: 0.05,
+        envMapIntensity: 0.38,
       }),
     ),
     roadAsphaltNormal,
+    pbr.roadRoughness,
+    0.72,
   );
   const zebraTex = trackTex(createZebraCrossingTexture(initialAniso));
   const zebraMat = trackMat(
@@ -314,8 +329,34 @@ export function buildCityScene(
     }),
   );
 
+  // Zero-lag architectural & contact AO materials (no extra WebGL lights, zero z-fighting via polygonOffset)
+  const viaductAoMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: pbr.stripAoMap,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  const contactAoMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: pbr.radialAoMap,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  const aoDiscGeo = trackGeo(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
+
   const viaductConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 10);
   const viaductConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 10);
+  const viaductConcreteRoughness = pbr.cloneRepeat(pbr.concreteRoughness, 1, 10);
   const concreteViaductMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -323,14 +364,18 @@ export function buildCityScene(
         map: viaductConcreteAlbedo,
         normalMap: viaductConcreteNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
-        roughness: 0.84,
+        roughness: 0.85,
         metalness: 0.04,
+        envMapIntensity: 0.35,
       }),
     ),
     viaductConcreteNormal,
+    viaductConcreteRoughness,
+    0.85,
   );
   const pierConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 2, 2);
   const pierConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 2, 2);
+  const pierConcreteRoughness = pbr.cloneRepeat(pbr.concreteRoughness, 2, 2);
   const pierConcreteMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -338,11 +383,14 @@ export function buildCityScene(
         map: pierConcreteAlbedo,
         normalMap: pierConcreteNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
-        roughness: 0.85,
+        roughness: 0.86,
         metalness: 0.04,
+        envMapIntensity: 0.35,
       }),
     ),
     pierConcreteNormal,
+    pierConcreteRoughness,
+    0.86,
   );
   const sleeperMat = bindNormal(
     trackMat(
@@ -351,10 +399,13 @@ export function buildCityScene(
         map: pbr.concreteAlbedo,
         normalMap: pbr.concreteNormal,
         normalScale: new THREE.Vector2(0.5, 0.5),
-        roughness: 0.9,
+        roughness: 0.90,
+        envMapIntensity: 0.30,
       }),
     ),
     pbr.concreteNormal,
+    pbr.concreteRoughness,
+    0.90,
   );
   const darkConcreteMat = bindNormal(
     trackMat(
@@ -364,29 +415,33 @@ export function buildCityScene(
         normalMap: viaductConcreteNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughness: 0.88,
+        envMapIntensity: 0.32,
       }),
     ),
     viaductConcreteNormal,
+    viaductConcreteRoughness,
+    0.88,
   );
   const railSteelMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.38, metalness: 0.72 }),
+    new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.36, metalness: 0.72, envMapIntensity: 1.05 }),
   );
   const catenarySteelMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x9aa4b0, roughness: 0.42, metalness: 0.65 }),
+    new THREE.MeshStandardMaterial({ color: 0x9aa4b0, roughness: 0.40, metalness: 0.65, envMapIntensity: 1.0 }),
   );
   const stairGreenRoofMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x155c3c, roughness: 0.46, metalness: 0.22 }),
+    new THREE.MeshStandardMaterial({ color: 0x155c3c, roughness: 0.46, metalness: 0.22, envMapIntensity: 0.6 }),
   );
   const metroWhiteMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.28, metalness: 0.2 }),
+    new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.28, metalness: 0.2, envMapIntensity: 0.85 }),
   );
   const skylightMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x93c5e8,
       emissive: 0x385e7a,
       emissiveIntensity: 0.15,
-      roughness: 0.18,
+      roughness: 0.14,
       metalness: 0.45,
+      envMapIntensity: 1.15,
       transparent: true,
       opacity: 0.82,
     }),
@@ -395,12 +450,14 @@ export function buildCityScene(
   const terracottaMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: terracottaTex,
-      roughness: 0.86,
-      metalness: 0.04,
+      roughness: 0.88,
+      metalness: 0.03,
+      envMapIntensity: 0.30,
     }),
   );
   const sidewalkAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 18);
   const sidewalkNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 18);
+  const sidewalkRoughness = pbr.cloneRepeat(pbr.concreteRoughness, 1, 18);
   const sidewalkMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -409,9 +466,12 @@ export function buildCityScene(
         normalMap: sidewalkNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughness: 0.88,
+        envMapIntensity: 0.32,
       }),
     ),
     sidewalkNormal,
+    sidewalkRoughness,
+    0.88,
   );
   const medianGrassAlbedo = pbr.cloneRepeat(pbr.grassAlbedo, 1, 18);
   const medianGrassNormal = pbr.cloneRepeat(pbr.grassNormal, 1, 18);
@@ -422,7 +482,9 @@ export function buildCityScene(
         map: medianGrassAlbedo,
         normalMap: medianGrassNormal,
         normalScale: new THREE.Vector2(0.65, 0.65),
-        roughness: 0.90,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.15,
       }),
     ),
     medianGrassNormal,
@@ -431,6 +493,7 @@ export function buildCityScene(
   // --- 3. Multi-Lane Begum Rokeya Sarani + Elevated MRT-6 Viaduct (Chunked per 280m Sector) ---
   const segStep = 140;
   const roadSegGeo = trackGeo(new THREE.PlaneGeometry(36, segStep + 6));
+  const viaductAoGeo = trackGeo(new THREE.PlaneGeometry(18.5, segStep + 4));
   const sidewalkGeo = trackGeo(new THREE.BoxGeometry(4.4, 0.34, segStep + 4));
   const medianGeo = trackGeo(new THREE.BoxGeometry(3.0, 0.44, segStep + 2));
   const deckGeo = trackGeo(new THREE.BoxGeometry(11.8, 1.9, segStep + 4));
@@ -466,6 +529,13 @@ export function buildCityScene(
     segGrp.position.set(xMid, 0, zMid);
     segGrp.rotation.y = segYaw;
     segGrp.scale.set(1, 1, scaleZ);
+
+    // Soft feathered under-viaduct ambient occlusion shadow strip along Begum Rokeya Sarani
+    const viaductAoStrip = new THREE.Mesh(viaductAoGeo, viaductAoMat);
+    viaductAoStrip.rotation.x = -Math.PI / 2;
+    viaductAoStrip.position.set(0, 0.056, 0);
+    contactAoMeshes.push(viaductAoStrip);
+    segGrp.add(viaductAoStrip);
 
     const swL = new THREE.Mesh(sidewalkGeo, sidewalkMat);
     swL.position.set(-20.0, 0.17, 0);
@@ -595,6 +665,7 @@ export function buildCityScene(
   const ewRoadGeo = trackGeo(new THREE.PlaneGeometry(3600, 22));
   const ewAsphaltAlbedo = pbr.cloneRepeat(pbr.asphaltAlbedo, 160, 1.4);
   const ewAsphaltNormal = pbr.cloneRepeat(pbr.asphaltNormal, 160, 1.4);
+  const ewAsphaltRoughness = pbr.cloneRepeat(pbr.asphaltRoughness, 160, 1.4);
   const ewRoadMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -602,11 +673,14 @@ export function buildCityScene(
         map: ewAsphaltAlbedo,
         normalMap: ewAsphaltNormal,
         normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.72,
+        roughness: 0.74,
         metalness: 0.05,
+        envMapIntensity: 0.38,
       }),
     ),
     ewAsphaltNormal,
+    ewAsphaltRoughness,
+    0.74,
   );
   const zebraGeo = trackGeo(new THREE.PlaneGeometry(34, 6.4));
   const ewZCoords = [-1820, -900, 75, 1460, 2760];
@@ -638,12 +712,14 @@ export function buildCityScene(
         map: parkGrassAlbedo,
         normalMap: parkGrassNormal,
         normalScale: new THREE.Vector2(0.65, 0.65),
-        roughness: 0.92,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.15,
       }),
     ),
     parkGrassNormal,
   );
-  const lakeBedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0b2a34, roughness: 0.95 }));
+  const lakeBedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0b2a34, roughness: 0.95, envMapIntensity: 0.1 }));
   const lakeWaterMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -652,6 +728,7 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.35, 0.35),
         roughness: 0.18,
         metalness: 0.35,
+        envMapIntensity: 1.2,
         transparent: true,
         opacity: 0.82,
         side: THREE.DoubleSide,
@@ -725,7 +802,9 @@ export function buildCityScene(
         map: airfieldGrassAlbedo,
         normalMap: airfieldGrassNormal,
         normalScale: new THREE.Vector2(0.65, 0.65),
-        roughness: 0.92,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.15,
       }),
     ),
     airfieldGrassNormal,
@@ -739,6 +818,7 @@ export function buildCityScene(
 
   const runwayAlbedo = pbr.cloneRepeat(pbr.runwayAlbedo, 1, 22);
   const runwayNormal = pbr.cloneRepeat(pbr.runwayNormal, 3, 66);
+  const runwayRoughness = pbr.cloneRepeat(pbr.runwayRoughness, 1, 22);
   const runwayMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -748,9 +828,12 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.75, 0.75),
         roughness: 0.76,
         metalness: 0.04,
+        envMapIntensity: 0.38,
       }),
     ),
     runwayNormal,
+    runwayRoughness,
+    0.76,
   );
   const runwayStrip = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(58, TEJGAON_RUNWAY.length - 120)),
@@ -800,7 +883,10 @@ export function buildCityScene(
     const pierColMesh = new THREE.InstancedMesh(pierColGeo, pierConcreteMat, list.length);
     const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, pierConcreteMat, list.length);
     const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, pierConcreteMat, list.length);
+    // Soft radial contact-AO rings around every viaduct pillar base (median collar + road halo)
+    const pierAoMesh = new THREE.InstancedMesh(aoDiscGeo, contactAoMat, list.length * 2);
 
+    let aoIdx = 0;
     for (let idx = 0; idx < list.length; idx++) {
       const p = list[idx];
       const yaw = getCorridorTangentYaw(p.z);
@@ -819,14 +905,30 @@ export function buildCityScene(
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       pierCapMesh.setMatrixAt(idx, dummy.matrix);
+
+      // Median-top contact collar right around the 1.45m column base
+      dummy.position.set(p.x, 0.452, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(5.4, 1, 5.4);
+      dummy.updateMatrix();
+      pierAoMesh.setMatrixAt(aoIdx++, dummy.matrix);
+
+      // Wider ground-level halo under the pier column & median
+      dummy.position.set(p.x, 0.060, p.z);
+      dummy.scale.set(9.2, 1, 9.2);
+      dummy.updateMatrix();
+      pierAoMesh.setMatrixAt(aoIdx++, dummy.matrix);
     }
     pierColMesh.instanceMatrix.needsUpdate = true;
     pierFlareMesh.instanceMatrix.needsUpdate = true;
     pierCapMesh.instanceMatrix.needsUpdate = true;
+    pierAoMesh.instanceMatrix.needsUpdate = true;
     pierColMesh.computeBoundingSphere();
     pierFlareMesh.computeBoundingSphere();
     pierCapMesh.computeBoundingSphere();
-    ch.group.add(pierColMesh, pierFlareMesh, pierCapMesh);
+    pierAoMesh.computeBoundingSphere();
+    contactAoMeshes.push(pierAoMesh);
+    ch.group.add(pierColMesh, pierFlareMesh, pierCapMesh, pierAoMesh);
   });
 
   // --- 8. Hollow, Walkable Open Dhaka Metro Rail (MRT-6) Stations (Matching Reference 2!) ---
@@ -866,6 +968,7 @@ export function buildCityScene(
 
   const platformConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 8);
   const platformConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 8);
+  const platformConcreteRoughness = pbr.cloneRepeat(pbr.concreteRoughness, 1, 8);
   const platformDeckMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -873,23 +976,26 @@ export function buildCityScene(
         map: platformConcreteAlbedo,
         normalMap: platformConcreteNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
-        roughness: 0.84,
+        roughness: 0.86,
         metalness: 0.03,
+        envMapIntensity: 0.35,
       }),
     ),
     platformConcreteNormal,
+    platformConcreteRoughness,
+    0.86,
   );
   const yellowTactileMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.52, metalness: 0.05 }),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.52, metalness: 0.05, envMapIntensity: 0.35 }),
   );
   const escalatorSteelMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xb8c2cc, roughness: 0.34, metalness: 0.68 }),
+    new THREE.MeshStandardMaterial({ color: 0xb8c2cc, roughness: 0.34, metalness: 0.68, envMapIntensity: 1.05 }),
   );
   const escalatorTreadMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.78, metalness: 0.25 }),
+    new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.78, metalness: 0.25, envMapIntensity: 0.35 }),
   );
   const whiteTrussMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.32, metalness: 0.28 }),
+    new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.32, metalness: 0.28, envMapIntensity: 0.9 }),
   );
   const stationGlassMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -898,6 +1004,7 @@ export function buildCityScene(
       emissiveIntensity: 0.12,
       roughness: 0.18,
       metalness: 0.42,
+      envMapIntensity: 1.15,
       transparent: true,
       opacity: 0.46,
     }),
@@ -1179,8 +1286,9 @@ export function buildCityScene(
       color: 0x162533,
       emissive: 0xffe3a8,
       emissiveIntensity: 0.22,
-      roughness: 0.16,
+      roughness: 0.14,
       metalness: 0.58,
+      envMapIntensity: 1.15,
     }),
   );
   const cabGlassMat = trackMat(
@@ -1188,29 +1296,30 @@ export function buildCityScene(
       color: 0x7cb9cf,
       emissive: 0x1d3b47,
       emissiveIntensity: 0.12,
-      roughness: 0.12,
-      metalness: 0.35,
+      roughness: 0.10,
+      metalness: 0.36,
+      envMapIntensity: 1.15,
       transparent: true,
       opacity: 0.46,
     }),
   );
   const trainWhiteBodyMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf1f4f8, roughness: 0.26, metalness: 0.22 }),
+    new THREE.MeshStandardMaterial({ color: 0xf1f4f8, roughness: 0.22, metalness: 0.24, envMapIntensity: 1.05 }),
   );
   const trainRoofCrownMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xd7dfe7, roughness: 0.36, metalness: 0.25 }),
+    new THREE.MeshStandardMaterial({ color: 0xd7dfe7, roughness: 0.34, metalness: 0.28, envMapIntensity: 0.95 }),
   );
   const trainHvacMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xb7c1cc, roughness: 0.42, metalness: 0.38 }),
+    new THREE.MeshStandardMaterial({ color: 0xb7c1cc, roughness: 0.38, metalness: 0.40, envMapIntensity: 0.95 }),
   );
   const trainEmeraldMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x0a7641, roughness: 0.34, metalness: 0.16 }),
+    new THREE.MeshStandardMaterial({ color: 0x0a7641, roughness: 0.24, metalness: 0.18, envMapIntensity: 1.0 }),
   );
   const trainCrimsonMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xcc1d28, roughness: 0.34, metalness: 0.14 }),
+    new THREE.MeshStandardMaterial({ color: 0xcc1d28, roughness: 0.24, metalness: 0.16, envMapIntensity: 1.0 }),
   );
   const trainBlackTrimMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.48, metalness: 0.32 }),
+    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.90, metalness: 0.06, envMapIntensity: 0.25 }),
   );
   const driverShirtMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.72 }),
@@ -1669,6 +1778,7 @@ export function buildCityScene(
   const facadePbrRefs: Array<{
     normalMap: THREE.Texture;
     roughnessMap: THREE.Texture;
+    aoMap: THREE.Texture;
     isGlass: boolean;
   }> = [];
   for (let i = 0; i < 6; i++) {
@@ -1678,10 +1788,12 @@ export function buildCityScene(
     trackTex(texSet.normalMap);
     trackTex(texSet.bumpMap);
     trackTex(texSet.roughnessMap);
+    trackTex(texSet.aoMap);
     const isGlass = i === 5;
     facadePbrRefs.push({
       normalMap: texSet.normalMap,
       roughnessMap: texSet.roughnessMap,
+      aoMap: texSet.aoMap,
       isGlass,
     });
     facadeMaterials.push(
@@ -1694,8 +1806,12 @@ export function buildCityScene(
           normalMap: texSet.normalMap,
           normalScale: new THREE.Vector2(isGlass ? 0.35 : 0.55, isGlass ? 0.35 : 0.55),
           roughnessMap: texSet.roughnessMap,
-          roughness: 1.0, // Driven by roughnessMap: concrete ~0.82-0.91, recessed glass ~0.30-0.38
-          metalness: isGlass ? 0.34 : 0.04,
+          roughness: 1.0, // Driven by roughnessMap: glossy glass ~0.11-0.18, matte concrete ~0.82-0.94
+          aoMap: texSet.aoMap,
+          aoMapIntensity: currentAoIntensity,
+          vertexColors: true, // Subtle ground-contact AO darkening along bottom ~5-8m of towers
+          metalness: isGlass ? 0.38 : 0.04,
+          envMapIntensity: isGlass ? 1.15 : 0.72,
         }),
       ),
     );
@@ -1703,6 +1819,7 @@ export function buildCityScene(
 
   const roofAlbedo = pbr.cloneRepeat(pbr.rooftopAlbedo, 2, 2);
   const roofNormal = pbr.cloneRepeat(pbr.rooftopNormal, 2, 2);
+  const roofRoughness = pbr.cloneRepeat(pbr.rooftopRoughness, 2, 2);
   const roofMat = bindNormal(
     trackMat(
       new THREE.MeshStandardMaterial({
@@ -1712,9 +1829,12 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.5, 0.5),
         roughness: 0.90,
         metalness: 0.03,
+        envMapIntensity: 0.35,
       }),
     ),
     roofNormal,
+    roofRoughness,
+    0.90,
   );
   const curbMat = bindNormal(
     trackMat(
@@ -1725,9 +1845,12 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.35, 0.35),
         roughness: 0.86,
         metalness: 0.03,
+        envMapIntensity: 0.35,
       }),
     ),
     pbr.concreteNormal,
+    pbr.concreteRoughness,
+    0.86,
   );
   const ledgeMat = bindNormal(
     trackMat(
@@ -1738,9 +1861,12 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.5, 0.5),
         roughness: 0.85,
         metalness: 0.04,
+        envMapIntensity: 0.35,
       }),
     ),
     pbr.concreteNormal,
+    pbr.concreteRoughness,
+    0.85,
   );
   const shopMaterials: THREE.MeshBasicMaterial[] = [];
   for (let s = 0; s < 6; s++) {
@@ -1748,18 +1874,36 @@ export function buildCityScene(
     shopMaterials.push(trackMat(new THREE.MeshBasicMaterial({ map: stex })));
   }
 
-  // Reusable BoxGeometries with pre-scaled side-wall V UVs so 14-to-72 story Dhaka buildings
-  // display crisp, non-stretched floor-by-floor windows with ZERO extra materials!
+  // Reusable BoxGeometries with pre-scaled side-wall V UVs, uv1 for aoMap, and subtle
+  // ground-contact AO vertex shading along the bottom ~5-8m of every Dhaka skyscraper
   const createTiledBoxGeo = (vRepeat: number): THREE.BoxGeometry => {
-    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const geo = new THREE.BoxGeometry(1, 1, 1, 1, 16, 1);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const normal = geo.attributes.normal as THREE.BufferAttribute;
     const uv = geo.attributes.uv as THREE.BufferAttribute;
-    for (const faceIdx of [0, 1, 4, 5]) {
-      const base = faceIdx * 4;
-      for (let k = 0; k < 4; k++) {
-        uv.setY(base + k, uv.getY(base + k) * vRepeat);
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+    const aoBand = 0.095; // Bottom ~9.5% of building height (~5-8m on typical Dhaka towers)
+    for (let i = 0; i < count; i++) {
+      const ny = normal.getY(i);
+      const isSideWall = Math.abs(ny) < 0.5;
+      if (isSideWall) {
+        uv.setY(i, uv.getY(i) * vRepeat);
       }
+      const yNorm = pos.getY(i) + 0.5; // 0 at street contact, 1 at rooftop
+      let shade = 1.0;
+      if (isSideWall && yNorm < aoBand) {
+        const t = Math.max(0, yNorm / aoBand);
+        const smooth = t * t * (3 - 2 * t);
+        shade = 0.58 + 0.42 * smooth;
+      }
+      colors[i * 3] = shade;
+      colors[i * 3 + 1] = shade;
+      colors[i * 3 + 2] = Math.min(1.0, shade + (1 - shade) * 0.06);
     }
     uv.needsUpdate = true;
+    geo.setAttribute('uv1', uv);
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     return trackGeo(geo);
   };
 
@@ -1786,7 +1930,7 @@ export function buildCityScene(
     stairHouses: Array<{ x: number; y: number; z: number; w: number; h: number; d: number }>;
     acUnits: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
     antennas: Array<{ x: number; y: number; z: number; h: number }>;
-    trees: Array<{ x: number; z: number; scale: number; rot: number; canopyScaleY: number; canopyScaleXZ: number; canopyY: number }>;
+    trees: Array<{ x: number; z: number; groundY: number; scale: number; rot: number; canopyScaleY: number; canopyScaleXZ: number; canopyY: number }>;
     lamps: Array<{ x: number; z: number; side: number }>;
     stalls: Array<{ x: number; z: number; cartRot: number; umbRot: number; colorHex: number }>;
   }
@@ -1937,6 +2081,7 @@ export function buildCityScene(
       getChunkPropAcc(ch.key).trees.push({
         x: tx,
         z: tz,
+        groundY: 0.352,
         scale,
         rot,
         canopyScaleXZ: scale * 1.18,
@@ -1957,6 +2102,7 @@ export function buildCityScene(
     getChunkPropAcc(ch.key).trees.push({
       x: tx,
       z: tz,
+      groundY: 0.055,
       scale,
       rot,
       canopyScaleXZ: scale * 1.25,
@@ -2012,20 +2158,23 @@ export function buildCityScene(
         normalScale: new THREE.Vector2(0.5, 0.5),
         roughness: 0.88,
         metalness: 0.03,
+        envMapIntensity: 0.35,
       }),
     ),
     pbr.concreteNormal,
+    pbr.concreteRoughness,
+    0.88,
   );
-  const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32 }));
-  const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72 }));
+  const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32, envMapIntensity: 0.7 }));
+  const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72, envMapIntensity: 1.0 }));
   const antennaGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.22, 1, 6));
   const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.42, 4.2, 6));
   const canopyGeo = trackGeo(new THREE.DodecahedronGeometry(3.4, 1));
-  const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x573e2e, roughness: 0.92 }));
-  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8540, roughness: 0.82 }));
+  const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x573e2e, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.15 }));
+  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8540, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.15 }));
   const poleGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.2, 9.5, 6));
   const bulbGeo = trackGeo(new THREE.SphereGeometry(0.55, 8, 6));
-  const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x464e59, roughness: 0.5, metalness: 0.6 }));
+  const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x464e59, roughness: 0.5, metalness: 0.6, envMapIntensity: 0.9 }));
   const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0c4 }));
   const umbrellaGeo = trackGeo(new THREE.ConeGeometry(1.75, 0.85, 8));
   const stallCartGeo = trackGeo(new THREE.BoxGeometry(1.4, 1.05, 2.0));
@@ -2188,10 +2337,11 @@ export function buildCityScene(
       ch.group.add(im);
     }
 
-    // 5. Trees
+    // 5. Trees + Soft Feathered Under-Tree Contact AO Discs
     if (acc.trees.length > 0) {
       const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, acc.trees.length);
       const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, acc.trees.length);
+      const treeAoMesh = new THREE.InstancedMesh(aoDiscGeo, contactAoMat, acc.trees.length);
       for (let idx = 0; idx < acc.trees.length; idx++) {
         const tr = acc.trees[idx];
         dummy.position.set(tr.x, 2.1 * tr.scale, tr.z);
@@ -2204,12 +2354,21 @@ export function buildCityScene(
         dummy.scale.set(tr.canopyScaleXZ, tr.canopyScaleY, tr.canopyScaleXZ);
         dummy.updateMatrix();
         canopyMesh.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(tr.x, tr.groundY, tr.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(tr.scale * 7.6, 1, tr.scale * 7.6);
+        dummy.updateMatrix();
+        treeAoMesh.setMatrixAt(idx, dummy.matrix);
       }
       trunkMesh.instanceMatrix.needsUpdate = true;
       canopyMesh.instanceMatrix.needsUpdate = true;
+      treeAoMesh.instanceMatrix.needsUpdate = true;
       trunkMesh.computeBoundingSphere();
       canopyMesh.computeBoundingSphere();
-      ch.group.add(trunkMesh, canopyMesh);
+      treeAoMesh.computeBoundingSphere();
+      contactAoMeshes.push(treeAoMesh);
+      ch.group.add(trunkMesh, canopyMesh, treeAoMesh);
     }
 
     // 6. Streetlamps
@@ -2320,6 +2479,7 @@ export function buildCityScene(
       color: 0x8ea4ba,
       roughness: 0.96,
       metalness: 0.0,
+      envMapIntensity: 0.0,
       transparent: true,
       opacity: 0.62,
     }),
@@ -2344,8 +2504,9 @@ export function buildCityScene(
   shadowGroup.add(shadowMesh);
   group.add(shadowGroup);
 
-  // --- 13. Drifting Low-Poly Puffy White Clouds (high above the 60–70 story skyline) ---
+  // --- 13. Legacy Cloud Group (kept hidden now that the Procedural HDRI Sky Dome renders volumetric-style drifting clouds) ---
   const cloudGroup = new THREE.Group();
+  cloudGroup.visible = false;
   const cloudPuffGeo = trackGeo(new THREE.DodecahedronGeometry(30, 1));
   const cloudMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -2416,10 +2577,10 @@ export function buildCityScene(
 
   const applyLightingMood = (preset: SkyPreset): void => {
     for (let i = 0; i < facadeMaterials.length; i++) {
-      facadeMaterials[i].emissiveIntensity = preset.windowGlow * (i === 5 ? 0.88 : 1.0);
+      facadeMaterials[i].emissiveIntensity = preset.windowGlow * (i === 5 ? 0.92 : 1.08);
     }
-    trainWinMat.emissiveIntensity = preset.isNight ? 1.15 : preset.id === 'sunset' ? 0.68 : 0.2;
-    stationGlassMat.emissiveIntensity = preset.isNight ? 0.85 : preset.id === 'sunset' ? 0.42 : 0.14;
+    trainWinMat.emissiveIntensity = preset.isNight ? 1.25 : preset.id === 'sunset' ? 0.72 : 0.2;
+    stationGlassMat.emissiveIntensity = preset.isNight ? 0.92 : preset.id === 'sunset' ? 0.48 : 0.14;
     bulbMat.color.setHex(preset.isNight ? 0xffe28a : preset.id === 'sunset' ? 0xffd280 : 0xdde3ea);
     cloudMat.color.setHex(preset.isNight ? 0x1e2c4d : preset.id === 'sunset' ? 0xffcfb3 : 0xffffff);
     cloudMat.opacity = preset.isNight ? 0.25 : 0.88;
@@ -2442,9 +2603,13 @@ export function buildCityScene(
 
     if (cfg.enablePBRMaps !== currentPbrEnabled) {
       currentPbrEnabled = cfg.enablePBRMaps;
-      for (let i = 0; i < pbrNormalBindings.length; i++) {
-        const binding = pbrNormalBindings[i];
+      for (let i = 0; i < pbrSurfaceBindings.length; i++) {
+        const binding = pbrSurfaceBindings[i];
         binding.mat.normalMap = cfg.enablePBRMaps ? binding.normalMap : null;
+        if (binding.roughnessMap) {
+          binding.mat.roughnessMap = cfg.enablePBRMaps ? binding.roughnessMap : null;
+          binding.mat.roughness = cfg.enablePBRMaps ? 1.0 : binding.fallbackRoughness;
+        }
         binding.mat.needsUpdate = true;
       }
       for (let i = 0; i < facadeMaterials.length; i++) {
@@ -2452,10 +2617,26 @@ export function buildCityScene(
         const ref = facadePbrRefs[i];
         mat.normalMap = cfg.enablePBRMaps ? ref.normalMap : null;
         mat.roughnessMap = cfg.enablePBRMaps ? ref.roughnessMap : null;
-        mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.36 : 0.86;
+        mat.aoMap = cfg.enablePBRMaps ? ref.aoMap : null;
+        mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.30 : 0.86;
         mat.needsUpdate = true;
       }
     }
+
+    if (cfg.aoMapIntensity !== currentAoIntensity) {
+      currentAoIntensity = cfg.aoMapIntensity;
+      for (let i = 0; i < facadeMaterials.length; i++) {
+        facadeMaterials[i].aoMapIntensity = cfg.aoMapIntensity;
+      }
+    }
+
+    if (cfg.enableContactAO !== currentContactAoEnabled) {
+      currentContactAoEnabled = cfg.enableContactAO;
+      for (let i = 0; i < contactAoMeshes.length; i++) {
+        contactAoMeshes[i].visible = cfg.enableContactAO;
+      }
+    }
+
     // Planar water reflection sheen scales with preset without breaking underwater visibility
     lakeWaterMat.roughness = cfg.enablePlanarReflections ? 0.16 : 0.34;
     lakeWaterMat.metalness = cfg.enablePlanarReflections ? 0.38 : 0.12;

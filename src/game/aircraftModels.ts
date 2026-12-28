@@ -77,10 +77,18 @@ export interface AircraftModel {
   setOpacity: (opacity: number) => void;
 }
 
-type Paint = 'white' | 'accent' | 'trim' | 'metal' | 'dark';
+type Paint = 'white' | 'accent' | 'trim' | 'metal' | 'dark' | 'glass' | 'rubber';
 type Parts = Record<Paint, THREE.BufferGeometry[]>;
 
-const emptyParts = (): Parts => ({ white: [], accent: [], trim: [], metal: [], dark: [] });
+const emptyParts = (): Parts => ({
+  white: [],
+  accent: [],
+  trim: [],
+  metal: [],
+  dark: [],
+  glass: [],
+  rubber: [],
+});
 
 /** Flat lifting surface from an (x, z) outline, with optional dihedral. */
 function planform(points: [number, number][], thickness: number, y: number, dihedral = 0) {
@@ -142,14 +150,14 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
   parts.accent.push(lathe(0, 2, 0, Math.PI * 2));
   parts.white.push(lathe(2, 9, Math.PI * 0.32, Math.PI * 1.36));
   parts.accent.push(lathe(2, 9, -Math.PI * 0.32, Math.PI * 0.64));
-  // Cockpit windshield wrapped over the top of the nose
-  parts.dark.push(lathe(6, 7, Math.PI * 0.68, Math.PI * 0.64, 1.025));
+  // Cockpit windshield wrapped over the top of the nose (glossy glass)
+  parts.glass.push(lathe(6, 7, Math.PI * 0.68, Math.PI * 0.64, 1.025));
 
   // Passenger windows and accent stripe
   const step = Math.max(0.75, R * 0.55);
   for (let z = -0.18 * L; z <= 0.27 * L; z += step) {
     for (const side of [-1, 1]) {
-      parts.dark.push(box(0.08, R * 0.2, step * 0.45, side * R * 0.965, Y + R * 0.25, z));
+      parts.glass.push(box(0.08, R * 0.2, step * 0.45, side * R * 0.965, Y + R * 0.25, z));
     }
   }
   for (const side of [-1, 1]) {
@@ -251,7 +259,7 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
     for (let i = 0; i < wheels; i++) {
       const wz = z + (i - (wheels - 1) / 2) * wheelR * 2.15;
       for (const side of [-1, 1]) {
-        gearParts.dark.push(
+        gearParts.rubber.push(
           new THREE.CylinderGeometry(wheelR, wheelR, wheelR * 0.55, 12)
             .rotateZ(Math.PI / 2)
             .translate(x + side * wheelR * 0.55, wheelR, wz),
@@ -264,14 +272,16 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
   addLeg(0, 0.32 * L, 1);
 
   // Materials are per aircraft so one plane can fade without touching the others
-  const std = (color: number, roughness: number, metalness: number) =>
-    new THREE.MeshStandardMaterial({ color, roughness, metalness, side: THREE.DoubleSide });
+  const std = (color: number, roughness: number, metalness: number, envMapIntensity: number) =>
+    new THREE.MeshStandardMaterial({ color, roughness, metalness, envMapIntensity, side: THREE.DoubleSide });
   const materials: Record<Paint, THREE.MeshStandardMaterial> = {
-    white: std(spec.white, 0.42, 0.15),
-    accent: std(spec.accent, 0.4, 0.2),
-    trim: std(spec.trim, 0.4, 0.3),
-    metal: std(0x9aa4b2, 0.35, 0.6),
-    dark: std(0x111827, 0.25, 0.4),
+    white: std(spec.white, 0.24, 0.22, 1.1),
+    accent: std(spec.accent, 0.24, 0.26, 1.1),
+    trim: std(spec.trim, 0.26, 0.34, 1.1),
+    metal: std(0x9aa4b2, 0.36, 0.68, 1.15),
+    dark: std(0x111827, 0.45, 0.48, 0.6),
+    glass: std(0x0f1a2a, 0.12, 0.55, 1.2),
+    rubber: std(0x14171d, 0.92, 0.02, 0.2),
   };
 
   const build = (source: Parts) => {

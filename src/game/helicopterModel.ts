@@ -45,12 +45,13 @@ function rod(a: [number, number, number], b: [number, number, number], radius: n
 
 export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel {
   const paint = LIVERY[livery];
-  const std = (color: number, roughness: number, metalness: number) =>
-    new THREE.MeshStandardMaterial({ color, roughness, metalness });
-  const body = std(paint.body, 0.32, 0.55);
-  const accent = std(paint.accent, 0.4, 0.4);
-  const glass = std(0x0b1220, 0.12, 0.6);
-  const dark = std(0x1f2937, 0.5, 0.5);
+  const std = (color: number, roughness: number, metalness: number, envMapIntensity: number) =>
+    new THREE.MeshStandardMaterial({ color, roughness, metalness, envMapIntensity });
+  const body = std(paint.body, 0.24, 0.48, 1.1);
+  const accent = std(paint.accent, 0.26, 0.38, 1.1);
+  const glass = std(0x0b1220, 0.12, 0.62, 1.2);
+  const metal = std(0x2d3748, 0.36, 0.65, 1.1);
+  const dark = std(0x161c26, 0.90, 0.06, 0.25);
 
   const root = new THREE.Group();
   root.rotation.order = 'YXZ';
@@ -86,18 +87,19 @@ export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel
   canopy.scale(1.58, 1.58, 3.05).translate(0, 2.45, 0.4);
   root.add(merged([canopy], glass));
 
-  const gear: THREE.BufferGeometry[] = [];
+  const skids: THREE.BufferGeometry[] = [];
+  const struts: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const x = side * 2.3;
-    gear.push(rod([x, 0.14, -2.2], [x, 0.14, 2.3], 0.14));
-    gear.push(rod([x, 0.14, 2.3], [x, 0.55, 2.9], 0.14));
-    for (const z of [-1.3, 1.3]) gear.push(rod([x, 0.14, z], [side * 0.9, 1.35, z], 0.11));
+    skids.push(rod([x, 0.14, -2.2], [x, 0.14, 2.3], 0.14));
+    skids.push(rod([x, 0.14, 2.3], [x, 0.55, 2.9], 0.14));
+    for (const z of [-1.3, 1.3]) struts.push(rod([x, 0.14, z], [side * 0.9, 1.35, z], 0.11));
   }
-  gear.push(rod([0, 0.4, 2.8], [0, 1.3, 2.3], 0.1));
-  gear.push(new THREE.CylinderGeometry(0.4, 0.4, 0.3, 12).rotateZ(Math.PI / 2).translate(0, 0.4, 2.8));
-  gear.push(rod([0, 4.2, 0], [0, 5.0, 0], 0.2));
-  gear.push(new THREE.CylinderGeometry(0.3, 0.36, 0.7, 10).rotateX(Math.PI / 2).translate(0, 4.05, -2.1));
-  root.add(merged(gear, dark));
+  struts.push(rod([0, 0.4, 2.8], [0, 1.3, 2.3], 0.1));
+  skids.push(new THREE.CylinderGeometry(0.4, 0.4, 0.3, 12).rotateZ(Math.PI / 2).translate(0, 0.4, 2.8));
+  struts.push(rod([0, 4.2, 0], [0, 5.0, 0], 0.2));
+  struts.push(new THREE.CylinderGeometry(0.3, 0.36, 0.7, 10).rotateX(Math.PI / 2).translate(0, 4.05, -2.1));
+  root.add(merged(skids, dark), merged(struts, metal));
 
   const mainRotor = new THREE.Group();
   mainRotor.position.set(0, 5.05, 0);
