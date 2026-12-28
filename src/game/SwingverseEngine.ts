@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { runwayToWorld } from './airfield';
 import { SwingAudio } from './audio';
+import { createAviation, type Aviation } from './aviation';
 import {
   GAUNTLET_SOLO_STAGES,
   getBossById,
@@ -30,6 +32,7 @@ import {
 import {
   BUILTIN_COURSES,
   SKY_PRESETS,
+  TEJGAON_RUNWAY,
   createCustomCourse,
   generateCityBuildings,
   getCorridorCenterX,
@@ -138,6 +141,8 @@ export class SwingverseEngine {
   private atmosphereMode: 'normal' | 'battleworld' | 'illusion' = 'normal';
   private cityVisuals: CityVisuals;
   private traffic: DhakaTrafficSystem;
+  private aviation: Aviation;
+  private airfieldBounds = new THREE.Box3();
   private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
@@ -205,6 +210,7 @@ export class SwingverseEngine {
   private webShotJustPressedQueued = false;
   private pointerLocked = false;
   private ignoreNextPointerUnlock = false;
+  private lastMouseClickTime = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -309,6 +315,15 @@ export class SwingverseEngine {
     // Lively Bangladeshi Street Traffic along Begum Rokeya Sarani
     this.traffic = createDhakaTrafficSystem();
     this.scene.add(this.traffic.group);
+
+    // Old Tejgaon Airfield (Apron, Taxiways, 4 H Helipads, Parked Planes & Helis) + Dhaka Skies Aviation
+    this.aviation = createAviation(this.buildings);
+    this.scene.add(this.aviation.group);
+    const runwayHalf = Math.max(TEJGAON_RUNWAY.width, TEJGAON_RUNWAY.length) * 0.58;
+    this.airfieldBounds.set(
+      new THREE.Vector3(TEJGAON_RUNWAY.centerX - runwayHalf, -4, TEJGAON_RUNWAY.centerZ - runwayHalf),
+      new THREE.Vector3(TEJGAON_RUNWAY.centerX + runwayHalf, 48, TEJGAON_RUNWAY.centerZ + runwayHalf),
+    );
 
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
     this.combatVisuals = new CombatVisualSystem();
@@ -636,6 +651,7 @@ export class SwingverseEngine {
         if (
           spawnParam === 'station' ||
           spawnParam === 'train' ||
+          spawnParam === 'airfield' ||
           spawnParam === 'boss' ||
           spawnParam === 'boss2' ||
           bossParam === 'final-gauntlet' ||
@@ -651,6 +667,7 @@ export class SwingverseEngine {
     } else {
       this.clearInputs();
       this.audio.updateWind(0, false);
+      this.audio.updateAviation(Infinity, Infinity, 0, false, false);
       if (nextPhase === 'title') {
         this.syncTitleCameraInstant();
       }
@@ -700,6 +717,16 @@ export class SwingverseEngine {
         pitch: 0.14,
       };
     }
+    if (spawnParam === 'airfield') {
+      // Positioned right beside Old Tejgaon Airfield apron & H helipads overlooking parked planes, helis & runway
+      const pos = runwayToWorld(185, 0, -295);
+      const lookAt = runwayToWorld(95, 6, -110);
+      return {
+        pos: { x: pos.x, y: 0.09, z: pos.z },
+        yaw: Math.atan2(lookAt.x - pos.x, lookAt.z - pos.z),
+        pitch: 0.08,
+      };
+    }
     if (spawnParam === 'boss' || spawnParam === 'boss2') {
       return {
         pos: { x: getCorridorCenterX(160) + 10, y: 14.25, z: 160 },
@@ -713,6 +740,7 @@ export class SwingverseEngine {
   public restartRun(): void {
     const spawn = this.resolveInitialSpawn();
     const abilityStats = getAbilityStats(this.playerProgress.abilities);
+    this.aviation.contacts.reset();
     this.player = createInitialPlayerState(
       spawn.pos,
       spawn.yaw,
@@ -1085,31 +1113,43 @@ export class SwingverseEngine {
     const wasLocked = this.pointerLocked;
     this.pointerLocked = locked;
 
-    // When the browser exits Pointer Lock via ESC during active gameplay, automatically pause!
+    // When the browser exits Pointer Lock via ESC during active gameplay, automatically pause.
+    // Ignore spurious browser unlocks occurring right on a left/right combat click so 360° look auto-relocks seamlessly.
     if (wasLocked && !locked) {
       if (this.ignoreNextPointerUnlock) {
         this.ignoreNextPointerUnlock = false;
       } else if (this.phase === 'playing') {
-        this.callbacks.onPhaseRequest('paused');
+        const recentClick = performance.now() - this.lastMouseClickTime < 260;
+        if (!recentClick && !this.leftMouseHeld) {
+          this.callbacks.onPhaseRequest('paused');
+        }
       }
     }
     this.emitHud(true);
   };
 
   private onContextMenu = (e: MouseEvent): void => {
-    if (e.target === this.renderer.domElement) {
+    if (this.phase === 'playing' || e.target === this.renderer.domElement) {
       e.preventDefault();
     }
   };
 
   private onPointerDown = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
-    if (e.target !== this.renderer.domElement) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (
+      targetEl &&
+      targetEl !== this.renderer.domElement &&
+      targetEl.closest('button, a, input, select, [role="button"], [data-interactive-ui="true"]')
+    ) {
+      return;
+    }
     this.audio.unlock();
+    this.lastMouseClickTime = performance.now();
     if (e.pointerType === 'mouse' && e.button === 0) {
       this.leftMouseHeld = true;
       this.attackJustPressedQueued = true;
-      // Re-engage Pointer Lock on desktop canvas click if unlocked, AND enable drag fallback
+      // Seamless auto-relock guard on Left-Click if Pointer Lock ever dropped during active play
       if (document.pointerLockElement !== this.renderer.domElement) {
         this.requestPointerLock();
       }
@@ -1118,6 +1158,10 @@ export class SwingverseEngine {
       this.lastPointerY = e.clientY;
     } else if (e.pointerType === 'mouse' && e.button === 2) {
       e.preventDefault();
+      // Seamless auto-relock guard on Right-Click too so Web-Trap never leaves 360° look unlocked
+      if (document.pointerLockElement !== this.renderer.domElement) {
+        this.requestPointerLock();
+      }
       this.webShotJustPressedQueued = true;
     }
   };
@@ -1756,13 +1800,14 @@ export class SwingverseEngine {
       this.metroRaceCooldown = Math.max(0, this.metroRaceCooldown - dt);
     }
 
-    // Animate autonomous 6-coach Dhaka Metro Rail trains (with station stops) & frustum-culled street traffic!
+    // Animate autonomous 6-coach Dhaka Metro Rail trains, frustum-culled street traffic & Dhaka Skies Aviation!
     this.cityVisuals.updateMetroTrains(dt, this.simTime);
     this.traffic.update(this.player.pos.z, dt, {
       playerX: this.player.pos.x,
       drawRadiusM: this.graphicsConfig.chunkDrawRadius,
       frustum: this.chunkStreamer.frustum,
     });
+    this.aviation.update(dt, this.player.pos);
 
     // Update dynamic circular Dhaka horizon boundary intensity based on proximity to unlocked radius
     const boundaryWarningStart = Math.max(0, this.unlockedRadiusM - 540);
@@ -1819,6 +1864,14 @@ export class SwingverseEngine {
             ? this.chunkStreamer.activeColliders
             : this.buildings;
 
+        // Carry Spider-Man smoothly with any aircraft he is standing on or web-swinging from
+        this.aviation.contacts.carry(this.player);
+        const airAnchor = this.aviation.contacts.findAirAnchor(
+          this.player.pos,
+          this.player.yaw,
+          this.camPitch,
+        );
+
         const events = stepPlayerSimulation(
           this.player,
           input,
@@ -1838,8 +1891,18 @@ export class SwingverseEngine {
             hpRegenPerSec: abilityStats.hpRegenPerSec,
             speedSlowMult: this.combat.playerSnareTimer > 0 ? 0.58 : 1.0,
             telekinesisLocked: this.combat.telekinesisActive,
+            airAnchor,
           },
         );
+
+        // Resolve aircraft top-deck landing/riding, dynamic web anchor attachment, and gentle side/bottom push-out
+        this.aviation.contacts.resolve(this.player);
+
+        // Apply non-lethal helicopter crash explosion shove + 3D boom audio
+        const blastDists = this.aviation.applyExplosions(this.player);
+        for (let b = 0; b < blastDists.length; b++) {
+          this.audio.playExplosion(blastDists[b]);
+        }
 
         // Apply Superhero Train / Vehicle Stopping + Forward Pushing Power!
         if (events.brakingTargetKind === 'train' && events.brakingTargetId) {
@@ -1949,8 +2012,26 @@ export class SwingverseEngine {
           }
         }
 
-        // Right-Click Web-Shooter Stun Blast!
+        // Right-Click Web-Shooter Stun Blast (Preserves 100% Boss Web-Trap + Adds Helicopter Rotor Web-Trap!)
         if (input.webShotJustPressed) {
+          const cp = Math.cos(-this.camPitch);
+          this._v1.set(this.player.pos.x, this.player.pos.y + 2.4, this.player.pos.z);
+          this._v2
+            .set(Math.sin(this.player.yaw) * cp, Math.sin(-this.camPitch), Math.cos(this.player.yaw) * cp)
+            .normalize();
+          const heliTarget = this.aviation.helicopters.findWebTarget(this._v1, this._v2);
+          let heliWebbed = false;
+          if (heliTarget && this.aviation.helicopters.webTrap(heliTarget)) {
+            heliWebbed = true;
+            this.player.webShootAnimTimer = 0.28;
+            this.audio.playWebFire();
+            this.audio.playWebTrapHit();
+            this.spawnBurst(heliTarget.pos.x, heliTarget.pos.y + 4.8, heliTarget.pos.z, 18, 12);
+            this.awardRewards(25, 35, 'HELICOPTER WEBBED');
+            this.actionBanner = 'HELICOPTER ROTOR WEBBED!';
+            this.actionBannerTimer = 2.6;
+          }
+
           const fired = firePlayerWebBlast(
             this.combat,
             this.player,
@@ -1958,7 +2039,7 @@ export class SwingverseEngine {
             this.camPitch,
             abilityStats.webCooldownSec,
           );
-          if (fired) {
+          if (fired && !heliWebbed) {
             this.audio.playWebFire();
           }
         }
@@ -2125,6 +2206,14 @@ export class SwingverseEngine {
 
         const spdKmh = vecLength(this.player.vel) * 3.6;
         this.audio.updateWind(spdKmh, true);
+        const avSound = this.aviation.soundState(this.player.pos);
+        this.audio.updateAviation(
+          avSound.planeDist,
+          avSound.heliDist,
+          avSound.heliRpm,
+          avSound.heliStutter,
+          true,
+        );
 
         // Award Metro Race XP & Coins when swinging/racing near a moving autonomous Dhaka Metro train
         if (this.metroRaceCooldown <= 0 && spdKmh > 30) {
@@ -2219,8 +2308,21 @@ export class SwingverseEngine {
     // GTA-style 280m spatial chunk streaming & strict behind-camera frustum culling (zero GC)
     this.updateChunkStreaming();
 
+    // Sync static Old Tejgaon Airfield props (apron, parked planes, 4 H helipads) with chunk draw radius & frustum
+    const airfieldDist = Math.hypot(
+      this.player.pos.x - TEJGAON_RUNWAY.centerX,
+      this.player.pos.z - TEJGAON_RUNWAY.centerZ,
+    );
+    const airfieldVisible =
+      airfieldDist <= 420 ||
+      (airfieldDist <= this.graphicsConfig.chunkDrawRadius + 820 &&
+        this.chunkStreamer.frustum.intersectsBox(this.airfieldBounds));
+    this.aviation.setAirfieldVisible(airfieldVisible);
+
     if (this.phase === 'playing') {
       this.emitHud(false);
+    } else {
+      this.audio.updateAviation(Infinity, Infinity, 0, false, false);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -2253,6 +2355,7 @@ export class SwingverseEngine {
     if (this.checkpointCleanup) this.checkpointCleanup();
     this.cityVisuals.dispose();
     this.traffic.dispose();
+    this.aviation.dispose();
     this.combatVisuals.dispose();
     this.spiderMan.dispose();
     this.audio.dispose();

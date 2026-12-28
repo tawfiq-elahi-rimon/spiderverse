@@ -90,9 +90,9 @@ export function createAviationFx(): AviationFx {
         }),
       );
     const root = new THREE.Group();
-    const core = new THREE.Mesh(sphere, mat(0xfff1a8));
+    const core = new THREE.Mesh(sphere, mat(0xfff4b8));
     const glow = new THREE.Mesh(sphere, mat(0xff6a00));
-    const ring = new THREE.Mesh(ringGeo, mat(0xffb347));
+    const ring = new THREE.Mesh(ringGeo, mat(0xf8fafc));
     root.add(core, glow, ring);
     root.visible = false;
     group.add(root);
@@ -141,12 +141,12 @@ export function createAviationFx(): AviationFx {
         blast.age += dt;
         const t = Math.min(1, blast.age / BLAST_SEC);
         const burst = 1 - (1 - t) * (1 - t) * (1 - t);
-        blast.core.scale.setScalar(2 + burst * 7);
-        blast.glow.scale.setScalar(3 + burst * 12);
-        blast.ring.scale.setScalar(4 + burst * 34);
-        (blast.core.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - t * 1.6);
-        (blast.glow.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - t);
-        (blast.ring.material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - t);
+        blast.core.scale.setScalar(2 + burst * 7.5);
+        blast.glow.scale.setScalar(3 + burst * 12.5);
+        blast.ring.scale.setScalar(4 + burst * 36);
+        (blast.core.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - t * 1.5);
+        (blast.glow.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - t);
+        (blast.ring.material as THREE.MeshBasicMaterial).opacity = 0.92 * (1 - t);
         if (t >= 1) blast.root.visible = false;
       }
     },

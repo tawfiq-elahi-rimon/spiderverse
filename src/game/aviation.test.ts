@@ -125,3 +125,49 @@ test('web-crash: webbed, falls, explodes, and a replacement arrives', () => {
   assert.equal(player.hp, 100);
   av.dispose();
 });
+
+test('effortless top-deck landing on moving plane & helicopter triggers zero knockback and allows walking', () => {
+  const av = createAviation(buildings, seeded(31));
+  // Drop directly from above onto the moving cruiser without matching its horizontal speed
+  const cruiser = av.group.children.at(-1)!;
+  const above = new THREE.Vector3(0, 3.7 + 1.8 + 1.2, 2).applyMatrix4(cruiser.matrixWorld);
+  const player = createInitialPlayerState({ x: above.x, y: above.y, z: above.z }, cruiser.rotation.y, 10200, 100);
+  player.grounded = false;
+  player.vel.x = 0;
+  player.vel.y = -4;
+  player.vel.z = 0;
+
+  for (let i = 0; i < 30; i++) frame(av, player);
+  assert.ok(av.contacts.ridingId(), 'effortlessly plants feet on top of moving airliner');
+  assert.equal(player.grounded, true);
+  assert.equal(player.knockbackTimer, 0, 'zero knockback when landing from above');
+  assert.equal(player.hp, 100);
+
+  // Walk forward along the fuselage spine while riding
+  const localStart = cruiser.worldToLocal(new THREE.Vector3(player.pos.x, player.pos.y, player.pos.z));
+  for (let i = 0; i < 20; i++) frame(av, player, { ...idle, forward: true });
+  assert.ok(av.contacts.ridingId(), 'still riding while walking along fuselage');
+  const localAfter = cruiser.worldToLocal(new THREE.Vector3(player.pos.x, player.pos.y, player.pos.z));
+  assert.ok(localAfter.z > localStart.z + 1.2, 'player walked forward along the fuselage');
+
+  // Landing on a flying helicopter's rotor-clear top deck
+  av.contacts.reset();
+  const heli = av.helicopters.units[0];
+  const heliTop = new THREE.Vector3(0, 5.8, 0).applyMatrix4(heli.model.root.matrixWorld);
+  const heliRider = createInitialPlayerState({ x: heliTop.x, y: heliTop.y, z: heliTop.z }, 0, 10200, 100);
+  heliRider.grounded = false;
+  heliRider.vel.y = -3;
+  for (let i = 0; i < 20; i++) frame(av, heliRider);
+  assert.ok(av.contacts.ridingId()?.startsWith('heli'), `riding helicopter (${av.contacts.ridingId()})`);
+  assert.equal(heliRider.knockbackTimer, 0);
+  assert.equal(heliRider.hp, 100);
+
+  // Hiding static airfield props does not stop flying helicopters or cruisers
+  av.setAirfieldVisible(false);
+  const beforeX = cruiser.position.x;
+  const beforeZ = cruiser.position.z;
+  av.update(DT * 10, { x: 0, y: 0, z: 0 });
+  assert.ok(Math.hypot(cruiser.position.x - beforeX, cruiser.position.z - beforeZ) > 5);
+  av.dispose();
+});
+

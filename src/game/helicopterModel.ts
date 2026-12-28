@@ -155,9 +155,11 @@ export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel
     { cx: 0, cy: 2.6, cz: 0.4, hx: 1.55, hy: 1.8, hz: 3.0 },
     { cx: 0, cy: 3.0, cz: -5.8, hx: 0.5, hy: 1.0, hz: 3.0 },
   ];
-  // Riders stand on the skids, under the rotor disc, one side or the other
+  // Riders can stand cleanly either on top of the cabin/mast deck (above the 5.05m rotor disc)
+  // or along the twin side skids underneath
   const decks: Deck[] = [
-    { xMin: 1.7, xMax: 3.4, y: 0.28, ySlope: 0, zBack: [-2.2, -2.2], zFront: [2.4, 2.4] },
+    { xMin: 0, xMax: 2.15, y: 5.22, ySlope: 0, zBack: [-2.4, -2.4], zFront: [2.6, 2.6] },
+    { xMin: 1.6, xMax: 3.5, y: 0.28, ySlope: 0, zBack: [-2.3, -2.3], zFront: [2.6, 2.6] },
   ];
 
   return { root, mainRotor, tailRotor, webWrap, strobe, hitBoxes, decks };

@@ -253,9 +253,9 @@ export function GameHud({
         </div>
 
         {/* Top-Right: Editorial Level/XP Strip + Compact Utility Controls */}
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 shrink-0 max-w-[calc(100vw-164px)]">
+        <div className="pointer-events-none flex flex-col items-end gap-1.5 sm:gap-2 shrink-0 max-w-[calc(100vw-164px)]">
           {/* Level, XP & Coins Strip */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-3 py-1.5 rounded-[4px] bg-[#080d18]/88 border border-white/15 text-[10px] sm:text-[11px] text-white">
+          <div className="pointer-events-none flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-3 py-1.5 rounded-[4px] bg-[#080d18]/88 border border-white/15 text-[10px] sm:text-[11px] text-white">
             <span className="font-bold tracking-[0.12em] uppercase" data-testid="hud-level">
               LV <strong className="font-mono text-[#f59e0b]">{hud.playerLevel}</strong>
             </span>
@@ -273,7 +273,7 @@ export function GameHud({
               onClick={onOpenAbilities}
               data-testid="hud-abilities-btn"
               title="Upgrade Spider-Man Abilities"
-              className="hidden sm:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-emerald-300 hover:text-white cursor-pointer"
+              className="pointer-events-auto hidden sm:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-emerald-300 hover:text-white cursor-pointer"
             >
               <Sparkles className="w-3 h-3" />
               <span>Skills{hud.availableSkillPoints > 0 ? ` (${hud.availableSkillPoints})` : ''}</span>
@@ -282,20 +282,20 @@ export function GameHud({
               type="button"
               onClick={onOpenZones}
               title="Map & Unlock Zones"
-              className="hidden md:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-white/75 hover:text-white cursor-pointer"
+              className="pointer-events-auto hidden md:inline-flex items-center gap-1 pl-2 border-l border-white/20 text-[10px] font-semibold uppercase tracking-wider text-white/75 hover:text-white cursor-pointer"
             >
               <MapIcon className="w-3 h-3 text-[#f59e0b]" />
               Zones
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="pointer-events-none flex items-center gap-1.5">
             <button
               type="button"
               onClick={onOpenThreatBoard}
               data-testid="hud-threat-board-btn"
               title="Open 10-Tier Villain Threat Board"
-              className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-rose-950/92 border border-rose-400/55 hover:bg-rose-900 text-rose-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
+              className="pointer-events-auto hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-rose-950/92 border border-rose-400/55 hover:bg-rose-900 text-rose-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
             >
               <Skull className="w-3.5 h-3.5 text-rose-400" />
               <span>Bosses</span>
@@ -311,7 +311,7 @@ export function GameHud({
                     ? 'Summon Stage 11: Final All-10 Villain Ambush Now'
                     : `Summon Gauntlet Stage ${hud.gauntletStage} Now`
                 }
-                className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-emerald-950/92 border border-emerald-400/60 hover:bg-emerald-900 text-emerald-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
+                className="pointer-events-auto hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-emerald-950/92 border border-emerald-400/60 hover:bg-emerald-900 text-emerald-200 text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer"
               >
                 <Skull className="w-3.5 h-3.5 text-emerald-400" />
                 <span>{hud.gauntletStage >= 11 ? 'Summon All-10' : `Summon S${hud.gauntletStage}`}</span>
@@ -322,7 +322,7 @@ export function GameHud({
               type="button"
               onClick={onCycleSky}
               title={`Time of Day: ${SKY_PRESETS[skyPresetId].name} [T]`}
-              className="flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+              className="pointer-events-auto flex items-center gap-1.5 h-8 px-2.5 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white text-[11px] font-semibold transition-colors cursor-pointer"
             >
               <Sun className="w-3.5 h-3.5 text-[#f59e0b]" />
               <span className="hidden md:inline">{SKY_PRESETS[skyPresetId].name}</span>
@@ -333,7 +333,7 @@ export function GameHud({
               onClick={onToggleMute}
               title="Toggle Audio"
               aria-label="Toggle Audio"
-              className="flex items-center justify-center w-8 h-8 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white transition-colors cursor-pointer"
+              className="pointer-events-auto flex items-center justify-center w-8 h-8 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white transition-colors cursor-pointer"
             >
               {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-300" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
@@ -343,7 +343,7 @@ export function GameHud({
               onClick={onRestart}
               title="Restart [R]"
               aria-label="Restart Run"
-              className="flex items-center justify-center w-8 h-8 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white transition-colors cursor-pointer"
+              className="pointer-events-auto flex items-center justify-center w-8 h-8 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-white/45 text-white transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -353,7 +353,7 @@ export function GameHud({
               onClick={onPause}
               data-testid="pause-button"
               title="Pause [ESC]"
-              className="hidden sm:flex items-center gap-1.5 h-8 px-3 rounded-[4px] bg-white hover:bg-[#f1f5f9] text-[#090d16] text-[11px] font-bold tracking-[0.14em] uppercase cursor-pointer"
+              className="pointer-events-auto hidden sm:flex items-center gap-1.5 h-8 px-3 rounded-[4px] bg-white hover:bg-[#f1f5f9] text-[#090d16] text-[11px] font-bold tracking-[0.14em] uppercase cursor-pointer"
             >
               <Pause className="w-3.5 h-3.5" />
               <span>ESC</span>
@@ -362,11 +362,11 @@ export function GameHud({
 
           {/* Free Roam Custom Course Maker mini-toolbar */}
           {isFreeRoam && (
-            <div className="hidden sm:flex items-center gap-1.5">
+            <div className="pointer-events-none hidden sm:flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={onPlaceCheckpoint}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-emerald-400 text-[10px] font-semibold tracking-wider uppercase text-white/85 cursor-pointer"
+                className="pointer-events-auto flex items-center gap-1 px-2.5 py-1 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-emerald-400 text-[10px] font-semibold tracking-wider uppercase text-white/85 cursor-pointer"
               >
                 <Flag className="w-3 h-3 text-emerald-400" />
                 Drop Gate ({customCheckpointCount})
@@ -376,7 +376,7 @@ export function GameHud({
                   <button
                     type="button"
                     onClick={onStartCustomCourse}
-                    className="px-2.5 py-1 rounded-[4px] bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-bold tracking-wider uppercase text-white cursor-pointer"
+                    className="pointer-events-auto px-2.5 py-1 rounded-[4px] bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-bold tracking-wider uppercase text-white cursor-pointer"
                   >
                     Race
                   </button>
@@ -384,7 +384,7 @@ export function GameHud({
                     type="button"
                     onClick={onClearCheckpoints}
                     aria-label="Clear custom gates"
-                    className="p-1 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-rose-400 text-rose-300 cursor-pointer"
+                    className="pointer-events-auto p-1 rounded-[4px] bg-[#080d18]/88 border border-white/15 hover:border-rose-400 text-rose-300 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -635,8 +635,8 @@ export function GameHud({
       {/* 4–5 SECOND STARTUP CONTROLS GUIDE OVERLAY */}
       <div
         data-testid="startup-controls-banner"
-        className={`fixed left-1/2 -translate-x-1/2 bottom-48 sm:bottom-14 w-[92%] max-w-3xl transition-opacity duration-700 ${
-          showStartupControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`pointer-events-none fixed left-1/2 -translate-x-1/2 bottom-48 sm:bottom-14 w-[92%] max-w-3xl transition-opacity duration-700 ${
+          showStartupControls ? 'opacity-100' : 'opacity-0'
         }`}
       >
         <div className="bg-[#080d18]/94 border border-white/20 rounded-[6px] px-4 py-3 shadow-[0_14px_38px_rgba(0,0,0,0.75)]">

@@ -16,8 +16,11 @@ export class SwingAudio {
 
   public setMuted(mute: boolean): void {
     this.muted = mute;
-    if (this.windGain && this.ctx) {
-      this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+    if (mute && this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.windGain) this.windGain.gain.setTargetAtTime(0, now, 0.05);
+      if (this.jetGain) this.jetGain.gain.setTargetAtTime(0, now, 0.03);
+      if (this.heliGain) this.heliGain.gain.setTargetAtTime(0, now, 0.03);
     }
   }
 

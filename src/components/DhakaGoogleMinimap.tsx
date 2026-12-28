@@ -335,7 +335,7 @@ export function DhakaGoogleMinimap({
 
   return (
     <div
-      className="pointer-events-auto flex flex-col items-start gap-1.5"
+      className="pointer-events-none flex flex-col items-start gap-1.5"
       data-testid="dhaka-minimap"
     >
       {/* Real Live Dhaka Circular Mini-Map (Click to expand Full-Screen Map!) */}
@@ -343,7 +343,7 @@ export function DhakaGoogleMinimap({
         type="button"
         onClick={onOpenFullMap}
         title="Click to open Full-Screen Live Dhaka Map [M]"
-        className={`relative w-[138px] h-[138px] sm:w-[158px] sm:h-[158px] rounded-full overflow-hidden border-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] bg-[#e8edf2] cursor-pointer text-left ${
+        className={`pointer-events-auto relative w-[138px] h-[138px] sm:w-[158px] sm:h-[158px] rounded-full overflow-hidden border-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] bg-[#e8edf2] cursor-pointer text-left ${
           nearBoundary ? 'border-[#ef4444]' : 'border-white/90 hover:border-[#f59e0b]'
         }`}
       >
@@ -438,7 +438,7 @@ export function DhakaGoogleMinimap({
         type="button"
         onClick={onOpenFullMap}
         data-testid="open-fullscreen-map-btn"
-        className="flex items-center justify-center gap-1.5 w-[138px] sm:w-[158px] py-1 px-2.5 rounded-[4px] bg-[#080d18]/92 hover:bg-[#131c30] border border-white/20 hover:border-[#f59e0b]/70 text-[10px] font-bold tracking-wider text-white shadow-lg transition-colors cursor-pointer"
+        className="pointer-events-auto flex items-center justify-center gap-1.5 w-[138px] sm:w-[158px] py-1 px-2.5 rounded-[4px] bg-[#080d18]/92 hover:bg-[#131c30] border border-white/20 hover:border-[#f59e0b]/70 text-[10px] font-bold tracking-wider text-white shadow-lg transition-colors cursor-pointer"
       >
         <Maximize2 className="w-3 h-3 text-[#f59e0b]" />
         <span>বড় ম্যাপ · Full Map (M)</span>

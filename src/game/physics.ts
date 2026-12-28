@@ -472,14 +472,16 @@ export function stepPlayerSimulation(
 
   // Update candidate anchor for HUD aiming indicator when not swinging
   if (!state.swinging) {
-    state.candidateAnchor = findBestSwingAnchor(
-      state.pos,
-      state.vel,
-      state.yaw,
-      buildings,
-      moveSide,
-      lookPitch,
-    );
+    state.candidateAnchor =
+      (abilityMods?.airAnchor ? { ...abilityMods.airAnchor, point: { ...abilityMods.airAnchor.point } } : null) ??
+      findBestSwingAnchor(
+        state.pos,
+        state.vel,
+        state.yaw,
+        buildings,
+        moveSide,
+        lookPitch,
+      );
   } else {
     state.candidateAnchor = null;
   }
