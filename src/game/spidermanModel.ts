@@ -1381,6 +1381,17 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
   const leftLeg = buildLeg(-1);
   const rightLeg = buildLeg(1);
 
+  // Enable full-silhouette soft shadow casting & self-shadowing across every opaque piece of Spider-Man's rig
+  modelRoot.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      const mat = obj.material;
+      if (mat instanceof THREE.MeshStandardMaterial && !mat.transparent) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    }
+  });
+
   /**
    * Hot-swaps all suit textures, PBR metallics, visor/lenses, emblems, utility belt & armor plating
    * across all 5 progressive skins instantaneously!

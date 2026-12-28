@@ -294,6 +294,7 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
       for (const g of new Set([...list, ...flat])) g.dispose();
       const mesh = new THREE.Mesh(merged, materials[paint]);
       mesh.castShadow = true;
+      mesh.receiveShadow = true;
       group.add(mesh);
     }
     return group;

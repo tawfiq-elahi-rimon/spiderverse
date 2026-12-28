@@ -82,17 +82,26 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
   );
   const unit = track(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
 
-  const slab = (mat: THREE.Material, x: number, y: number, z: number, w: number, d: number) => {
+  const slab = (
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    d: number,
+    receiveShadow = false,
+  ) => {
     const mesh = new THREE.Mesh(unit, mat);
     mesh.position.set(x, y, z);
     mesh.scale.set(w, 1, d);
+    mesh.receiveShadow = receiveShadow;
     group.add(mesh);
   };
 
-  slab(concrete, 118, 0.085, -110, 110, 280);
+  slab(concrete, 118, 0.085, -110, 110, 280, true);
   // Taxiway links from the runway edge (x = 29) to the apron
   for (const z of [-225, 0]) {
-    slab(concrete, 46, 0.088, z, 36, 18);
+    slab(concrete, 46, 0.088, z, 36, 18, true);
     slab(yellow, 62, 0.11, z, 70, 0.6);
   }
   slab(yellow, 76, 0.11, -112, 0.6, 226);
@@ -112,6 +121,7 @@ export function createAirfield(pbr?: DhakaPbrTextureSet): {
     ] as const) {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(pad.x, y, pad.z);
+      if (mat === padMat) mesh.receiveShadow = true;
       group.add(mesh);
     }
     slab(white, pad.x - 3.4, PAD_Y, pad.z, 1.6, 11);

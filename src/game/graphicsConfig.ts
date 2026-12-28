@@ -12,6 +12,13 @@ export interface GraphicsQualityConfig {
   environmentIntensity: number;
   enableSkyClouds: boolean;
   enableSoftShadows: boolean;
+  shadowMapSize: number;
+  shadowFrustumHalfSize: number;
+  shadowCameraNear: number;
+  shadowCameraFar: number;
+  shadowBias: number;
+  shadowNormalBias: number;
+  shadowRadius: number;
   enablePlanarReflections: boolean;
   enableSubsurfaceGlow: boolean;
   enableVolumetricLight: boolean;
@@ -36,6 +43,13 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     environmentIntensity: 1.0,
     enableSkyClouds: true,
     enableSoftShadows: true,
+    shadowMapSize: 2048,
+    shadowFrustumHalfSize: 130,
+    shadowCameraNear: 10,
+    shadowCameraFar: 650,
+    shadowBias: -0.0005,
+    shadowNormalBias: 0.04,
+    shadowRadius: 2.5,
     enablePlanarReflections: true,
     enableSubsurfaceGlow: true,
     enableVolumetricLight: true,
@@ -55,6 +69,13 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     environmentIntensity: 0.75,
     enableSkyClouds: true,
     enableSoftShadows: true,
+    shadowMapSize: 1024,
+    shadowFrustumHalfSize: 95,
+    shadowCameraNear: 10,
+    shadowCameraFar: 550,
+    shadowBias: -0.0006,
+    shadowNormalBias: 0.05,
+    shadowRadius: 2.0,
     enablePlanarReflections: false,
     enableSubsurfaceGlow: true,
     enableVolumetricLight: false,
@@ -74,6 +95,13 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     environmentIntensity: 0.0,
     enableSkyClouds: false,
     enableSoftShadows: false,
+    shadowMapSize: 0,
+    shadowFrustumHalfSize: 0,
+    shadowCameraNear: 10,
+    shadowCameraFar: 300,
+    shadowBias: -0.0005,
+    shadowNormalBias: 0.04,
+    shadowRadius: 1.0,
     enablePlanarReflections: false,
     enableSubsurfaceGlow: false,
     enableVolumetricLight: false,

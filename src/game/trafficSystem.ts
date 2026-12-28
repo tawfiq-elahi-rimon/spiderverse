@@ -79,6 +79,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     busMesh.setColorAt(i, colorTmp);
   }
   if (busMesh.instanceColor) busMesh.instanceColor.needsUpdate = true;
+  busMesh.castShadow = true;
+  busMesh.receiveShadow = true;
   busMesh.frustumCulled = false;
   group.add(busMesh);
 
@@ -104,12 +106,16 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     cngMesh.setColorAt(i, colorTmp);
   }
   if (cngMesh.instanceColor) cngMesh.instanceColor.needsUpdate = true;
+  cngMesh.castShadow = true;
+  cngMesh.receiveShadow = true;
   cngMesh.frustumCulled = false;
   group.add(cngMesh);
 
   const cngRoofGeo = new THREE.BoxGeometry(1.52, 0.36, 2.25);
   const cngRoofMat = new THREE.MeshStandardMaterial({ color: 0x1d2622, roughness: 0.88, metalness: 0.04, envMapIntensity: 0.25 });
   const cngRoofMesh = new THREE.InstancedMesh(cngRoofGeo, cngRoofMat, MAX_CNGS);
+  cngRoofMesh.castShadow = true;
+  cngRoofMesh.receiveShadow = true;
   cngRoofMesh.frustumCulled = false;
   group.add(cngRoofMesh);
 
@@ -117,6 +123,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
   const rickBaseGeo = new THREE.BoxGeometry(1.15, 0.82, 2.15);
   const rickBaseMat = new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.86, metalness: 0.08, envMapIntensity: 0.25 });
   const rickBaseMesh = new THREE.InstancedMesh(rickBaseGeo, rickBaseMat, MAX_RICKSHAWS);
+  rickBaseMesh.castShadow = true;
+  rickBaseMesh.receiveShadow = true;
   rickBaseMesh.frustumCulled = false;
   group.add(rickBaseMesh);
 
@@ -129,6 +137,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     rickHoodMesh.setColorAt(i, colorTmp);
   }
   if (rickHoodMesh.instanceColor) rickHoodMesh.instanceColor.needsUpdate = true;
+  rickHoodMesh.castShadow = true;
+  rickHoodMesh.receiveShadow = true;
   rickHoodMesh.frustumCulled = false;
   group.add(rickHoodMesh);
 
@@ -142,6 +152,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     bikeMesh.setColorAt(i, colorTmp);
   }
   if (bikeMesh.instanceColor) bikeMesh.instanceColor.needsUpdate = true;
+  bikeMesh.castShadow = true;
+  bikeMesh.receiveShadow = true;
   bikeMesh.frustumCulled = false;
   group.add(bikeMesh);
 
@@ -155,12 +167,16 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     carMesh.setColorAt(i, colorTmp);
   }
   if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
+  carMesh.castShadow = true;
+  carMesh.receiveShadow = true;
   carMesh.frustumCulled = false;
   group.add(carMesh);
 
   const carCabinGeo = new THREE.BoxGeometry(1.56, 0.62, 2.25);
   const carCabinMat = new THREE.MeshStandardMaterial({ color: 0x1e2838, roughness: 0.14, metalness: 0.62, envMapIntensity: 1.15 });
   const carCabinMesh = new THREE.InstancedMesh(carCabinGeo, carCabinMat, MAX_CARS + MAX_PARKED);
+  carCabinMesh.castShadow = true;
+  carCabinMesh.receiveShadow = true;
   carCabinMesh.frustumCulled = false;
   group.add(carCabinMesh);
 

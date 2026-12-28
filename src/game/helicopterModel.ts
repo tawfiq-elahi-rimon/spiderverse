@@ -27,6 +27,7 @@ function merged(list: THREE.BufferGeometry[], material: THREE.Material): THREE.M
   for (const g of new Set([...list, ...flat])) g.dispose();
   const mesh = new THREE.Mesh(geo, material);
   mesh.castShadow = true;
+  mesh.receiveShadow = true;
   return mesh;
 }
 

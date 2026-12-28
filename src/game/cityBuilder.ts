@@ -539,28 +539,37 @@ export function buildCityScene(
 
     const swL = new THREE.Mesh(sidewalkGeo, sidewalkMat);
     swL.position.set(-20.0, 0.17, 0);
+    swL.receiveShadow = true;
     const swR = new THREE.Mesh(sidewalkGeo, sidewalkMat);
     swR.position.set(20.0, 0.17, 0);
+    swR.receiveShadow = true;
     const med = new THREE.Mesh(medianGeo, medianMat);
     med.position.set(0, 0.22, 0);
+    med.receiveShadow = true;
     segGrp.add(swL, swR, med);
 
     // Signature tapered box-girder MRT-6 viaduct (top surface at Y = 14.2m)
     const deck = new THREE.Mesh(deckGeo, concreteViaductMat);
     deck.position.set(0, 13.25, 0);
-    deck.castShadow = Math.abs(zMid) < 1200;
+    deck.castShadow = true;
     deck.receiveShadow = true;
     segGrp.add(deck);
 
     const underFlange = new THREE.Mesh(deckUnderFlangeGeo, darkConcreteMat);
     underFlange.position.set(0, 12.1, 0);
+    underFlange.castShadow = true;
+    underFlange.receiveShadow = true;
     segGrp.add(underFlange);
 
     // Viaduct concrete noise-barrier parapet walls
     const paraL = new THREE.Mesh(parapetGeo, concreteViaductMat);
     paraL.position.set(-5.7, 14.8, 0);
+    paraL.castShadow = true;
+    paraL.receiveShadow = true;
     const paraR = new THREE.Mesh(parapetGeo, concreteViaductMat);
     paraR.position.set(5.7, 14.8, 0);
+    paraR.castShadow = true;
+    paraR.receiveShadow = true;
     segGrp.add(paraL, paraR);
 
     // Twin steel rail pairs
@@ -654,6 +663,8 @@ export function buildCityScene(
       dummy.updateMatrix();
       beamIm.setMatrixAt(idx, dummy.matrix);
     }
+    postIm.castShadow = true;
+    beamIm.castShadow = true;
     postIm.instanceMatrix.needsUpdate = true;
     beamIm.instanceMatrix.needsUpdate = true;
     postIm.computeBoundingSphere();
@@ -688,6 +699,7 @@ export function buildCityScene(
     const cross = new THREE.Mesh(ewRoadGeo, ewRoadMat);
     cross.rotation.x = -Math.PI / 2;
     cross.position.set(0, 0.02, ez);
+    cross.receiveShadow = true;
     staticGroup.add(cross);
 
     // Crisp white zebra crossing across Begum Rokeya Sarani (chunked)
@@ -755,6 +767,7 @@ export function buildCityScene(
   lakePark.rotation.x = -Math.PI / 2;
   lakePark.scale.set(1, (AGARGAON_LAKE.radiusZ + 55) / (AGARGAON_LAKE.radiusX + 55), 1);
   lakePark.position.set(AGARGAON_LAKE.centerX, 0.03, AGARGAON_LAKE.centerZ);
+  lakePark.receiveShadow = true;
   lakeChunk.group.add(lakePark);
 
   // Submerged dark lakebed so sinking underwater looks realistic
@@ -814,6 +827,7 @@ export function buildCityScene(
     airfieldGrassMat,
   );
   grassField.rotation.x = -Math.PI / 2;
+  grassField.receiveShadow = true;
   airfieldGrp.add(grassField);
 
   const runwayAlbedo = pbr.cloneRepeat(pbr.runwayAlbedo, 1, 22);
@@ -841,6 +855,7 @@ export function buildCityScene(
   );
   runwayStrip.rotation.x = -Math.PI / 2;
   runwayStrip.position.y = 0.04;
+  runwayStrip.receiveShadow = true;
   airfieldGrp.add(runwayStrip);
 
   const stripeMat = trackMat(
@@ -883,6 +898,12 @@ export function buildCityScene(
     const pierColMesh = new THREE.InstancedMesh(pierColGeo, pierConcreteMat, list.length);
     const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, pierConcreteMat, list.length);
     const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, pierConcreteMat, list.length);
+    pierColMesh.castShadow = true;
+    pierColMesh.receiveShadow = true;
+    pierFlareMesh.castShadow = true;
+    pierFlareMesh.receiveShadow = true;
+    pierCapMesh.castShadow = true;
+    pierCapMesh.receiveShadow = true;
     // Soft radial contact-AO rings around every viaduct pillar base (median collar + road halo)
     const pierAoMesh = new THREE.InstancedMesh(aoDiscGeo, contactAoMat, list.length * 2);
 
@@ -1025,13 +1046,18 @@ export function buildCityScene(
     // 1. Walkable Lower Concourse Deck (top flush at Y = 9.4m) + Open Terracotta Side Walls
     const concourseFloor = new THREE.Mesh(concourseFloorGeo, concreteViaductMat);
     concourseFloor.position.set(0, 8.9, 0);
+    concourseFloor.castShadow = true;
     concourseFloor.receiveShadow = true;
     stGroup.add(concourseFloor);
 
     const sideWallL = new THREE.Mesh(concourseSideWallGeo, terracottaMat);
     sideWallL.position.set(-10.55, 11.6, 0);
+    sideWallL.castShadow = true;
+    sideWallL.receiveShadow = true;
     const sideWallR = new THREE.Mesh(concourseSideWallGeo, terracottaMat);
     sideWallR.position.set(10.55, 11.6, 0);
+    sideWallR.castShadow = true;
+    sideWallR.receiveShadow = true;
     stGroup.add(sideWallL, sideWallR);
 
     // Open Terracotta-Brick Portal Frames at North (-50.5) & South (+50.5) Ends + MRT-06 Header Signboard!
@@ -1114,7 +1140,7 @@ export function buildCityScene(
     // 3. Sweeping Open White Tubular Steel-Truss Arched Canopy (Y = 22.0..25.35m, open North/South gables!)
     const roofArch = new THREE.Mesh(stationRoofArchGeo, metroWhiteMat);
     roofArch.position.y = 22.35;
-    roofArch.castShadow = st.unlockLevel === 0;
+    roofArch.castShadow = true;
     roofArch.receiveShadow = true;
     stGroup.add(roofArch);
 
@@ -1534,6 +1560,15 @@ export function buildCityScene(
         train.add(lamp);
       }
     }
+
+    train.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      if (mat instanceof THREE.MeshStandardMaterial && !mat.transparent) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
 
     return train;
   };
@@ -2235,6 +2270,7 @@ export function buildCityScene(
     // 2. Rooftop Hollow Perimeter Parapet Walls
     if (acc.curbs.length > 0) {
       const curbIm = new THREE.InstancedMesh(unitBoxGeo, curbMat, acc.curbs.length);
+      curbIm.castShadow = true;
       curbIm.receiveShadow = true;
       for (let i = 0; i < acc.curbs.length; i++) {
         const c = acc.curbs[i];
@@ -2268,6 +2304,8 @@ export function buildCityScene(
     // 4. Rooftop Water Tanks, Stairhouses, AC Units & Antennas
     if (acc.blackTanks.length > 0) {
       const im = new THREE.InstancedMesh(tankGeo, blackTankMat, acc.blackTanks.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
       for (let idx = 0; idx < acc.blackTanks.length; idx++) {
         const t = acc.blackTanks[idx];
         dummy.position.set(t.x, t.y, t.z);
@@ -2282,6 +2320,8 @@ export function buildCityScene(
     }
     if (acc.blueTanks.length > 0) {
       const im = new THREE.InstancedMesh(tankGeo, blueTankMat, acc.blueTanks.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
       for (let idx = 0; idx < acc.blueTanks.length; idx++) {
         const t = acc.blueTanks[idx];
         dummy.position.set(t.x, t.y, t.z);
@@ -2296,6 +2336,8 @@ export function buildCityScene(
     }
     if (acc.stairHouses.length > 0) {
       const im = new THREE.InstancedMesh(unitBoxGeo, stairHouseMat, acc.stairHouses.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
       for (let idx = 0; idx < acc.stairHouses.length; idx++) {
         const s = acc.stairHouses[idx];
         dummy.position.set(s.x, s.y, s.z);
@@ -2310,6 +2352,8 @@ export function buildCityScene(
     }
     if (acc.acUnits.length > 0) {
       const im = new THREE.InstancedMesh(unitBoxGeo, acUnitMat, acc.acUnits.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
       for (let idx = 0; idx < acc.acUnits.length; idx++) {
         const a = acc.acUnits[idx];
         dummy.position.set(a.x, a.y, a.z);
@@ -2341,6 +2385,10 @@ export function buildCityScene(
     if (acc.trees.length > 0) {
       const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, acc.trees.length);
       const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, acc.trees.length);
+      trunkMesh.castShadow = true;
+      trunkMesh.receiveShadow = true;
+      canopyMesh.castShadow = true;
+      canopyMesh.receiveShadow = true;
       const treeAoMesh = new THREE.InstancedMesh(aoDiscGeo, contactAoMat, acc.trees.length);
       for (let idx = 0; idx < acc.trees.length; idx++) {
         const tr = acc.trees[idx];

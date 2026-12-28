@@ -739,6 +739,17 @@ export function createLatverianWitchRig(variant: WitchVariant): VillainRig {
   const rightLeg = new THREE.Group();
   bodyGroup.add(leftLeg, rightLeg);
 
+  // Enable soft shadow casting/receiving on opaque witch robes, mask, and armor (skip FX/web cocoon)
+  bodyGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.parent === cocoon.group || obj.parent === palmFlame.group) return;
+    const mat = obj.material;
+    if (mat instanceof THREE.MeshStandardMaterial && !mat.transparent) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+
   return {
     root,
     bodyGroup,

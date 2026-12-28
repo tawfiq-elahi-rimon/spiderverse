@@ -63,6 +63,13 @@ import {
   savePlayerProgress,
   upgradeAbility as applyUpgradeAbility,
 } from './progression';
+import {
+  applyShadowQualityToLight,
+  computeShadowDiscState,
+  computeTexelSnappedShadowPose,
+  type ActiveShadowConfig,
+  type ShadowDiscState,
+} from './shadowSystem';
 import { createSkyEnvironmentSystem, type SkyEnvironmentSystem } from './skyEnvironment';
 import { createSpiderManRig, type SpiderManRig } from './spidermanModel';
 import { createContactShadowTexture } from './textures';
@@ -148,6 +155,14 @@ export class SwingverseEngine {
   private combatVisuals: CombatVisualSystem;
   private spiderMan: SpiderManRig;
   private shadowDisc: THREE.Mesh;
+  private shadowDiscMat: THREE.MeshBasicMaterial;
+  private activeShadowConfig: ActiveShadowConfig = {
+    shadowsActive: false,
+    effectiveMapSize: 0,
+    frustumHalfSize: 0,
+    lightDist: 250,
+  };
+  private readonly _shadowDiscState: ShadowDiscState = { visible: false, opacity: 0, scale: 1 };
 
   // Dynamic glowing twin-strand web line + luminous 3D beam + anchor spark
   private webLineA: THREE.Line;
@@ -260,7 +275,7 @@ export class SwingverseEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -340,13 +355,17 @@ export class SwingverseEngine {
     this.scene.add(this.spiderMan.root);
 
     const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
       map: createContactShadowTexture(),
       transparent: true,
       depthWrite: false,
       opacity: 0.56,
     });
+    this.shadowDiscMat = shadowMat;
     this.shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(1.85, 20), shadowMat);
     this.shadowDisc.rotation.x = -Math.PI / 2;
+    this.shadowDisc.receiveShadow = false;
+    this.shadowDisc.castShadow = false;
     this.scene.add(this.shadowDisc);
 
     // Crisp Glowing Twin-Strand Web Line + 3D Core Silk Beam
@@ -829,10 +848,13 @@ export class SwingverseEngine {
     const targetDpr = this.isSoftwareGl ? 1 : Math.min(deviceDpr, cfg.maxPixelRatio);
     this.renderer.setPixelRatio(targetDpr);
 
-    const shadowsOn = !this.isSoftwareGl && cfg.enableSoftShadows;
-    this.renderer.shadowMap.enabled = shadowsOn;
-    this.renderer.shadowMap.needsUpdate = true;
-    this.keyLight.castShadow = shadowsOn;
+    this.activeShadowConfig = applyShadowQualityToLight(
+      this.renderer,
+      this.keyLight,
+      cfg,
+      this.isSoftwareGl,
+    );
+    this.syncSunLightDirection();
 
     this.renderer.toneMapping = cfg.enableFilmicColorGrade
       ? THREE.ACESFilmicToneMapping
@@ -894,14 +916,52 @@ export class SwingverseEngine {
     const px = this.player ? this.player.pos.x : 0;
     const py = this.player ? this.player.pos.y : 0;
     const pz = this.player ? this.player.pos.z : 0;
-    this.keyLight.position.set(
-      px + this._sunDir.x * 240,
-      py + Math.max(58, this._sunDir.y * 240),
-      pz + this._sunDir.z * 240,
-    );
-    this.keyLight.target.position.set(px, py, pz);
+    if (this.activeShadowConfig.shadowsActive) {
+      computeTexelSnappedShadowPose(
+        px,
+        py,
+        pz,
+        this._sunDir,
+        this.activeShadowConfig.frustumHalfSize,
+        this.activeShadowConfig.effectiveMapSize,
+        this.activeShadowConfig.lightDist,
+        this.keyLight.target.position,
+        this.keyLight.position,
+      );
+    } else {
+      this.keyLight.position.set(
+        px + this._sunDir.x * 240,
+        py + Math.max(58, this._sunDir.y * 240),
+        pz + this._sunDir.z * 240,
+      );
+      this.keyLight.target.position.set(px, py, pz);
+    }
     this.keyLight.target.updateMatrixWorld();
     this.rimLight.position.set(-this._sunDir.x * 190, 175, -this._sunDir.z * 190);
+  }
+
+  /**
+   * Zero-GC ground/rooftop elevation lookup directly underneath Spider-Man for projecting
+   * the altitude-aware fallback landing-spot disc when swinging high above Dhaka.
+   */
+  private sampleGroundSurfaceY(x: number, y: number, z: number): number {
+    let bestY = 0;
+    const activeColliders = this.chunkStreamer.activeColliders;
+    for (let i = 0; i < activeColliders.length; i++) {
+      const b = activeColliders[i];
+      if (b.height <= bestY || b.height > y + 0.5) continue;
+      const hx = b.width * 0.5;
+      const hz = b.depth * 0.5;
+      if (Math.abs(x - b.x) <= hx && Math.abs(z - b.z) <= hz) {
+        bestY = b.height;
+      }
+    }
+    // Check MRT-6 elevated viaduct deck along Begum Rokeya Sarani
+    const corridorX = getCorridorCenterX(z);
+    if (Math.abs(x - corridorX) <= 5.6 && y >= 13.8 && 14.2 > bestY) {
+      bestY = 14.2;
+    }
+    return bestY;
   }
 
   public placeCustomCheckpoint(): number {
@@ -2310,19 +2370,40 @@ export class SwingverseEngine {
     // Update all 10 Supervillain Bosses, Battleworld platforms, Spider-Man rig, shadow, webs, particles & camera
     this.combatVisuals.sync(this.combat, this.simTime, dt, this.player.pos);
     this.spiderMan.updatePose(this.player, this.simTime, dt);
-    this.shadowDisc.visible = this.player.grounded;
-    if (this.player.grounded) {
-      this.shadowDisc.position.set(this.player.pos.x, this.player.pos.y + 0.06, this.player.pos.z);
+    // Smart altitude-aware contact shadow disc:
+    // - High/Medium (real soft shadows ON): hidden below 8m so it never doubles under Spider-Man's real shadow;
+    //   fades in smoothly above 8m as a subtle airborne landing-spot indicator.
+    // - Low (real shadows OFF): active normally as the lightweight grounding disc.
+    const groundY = this.player.grounded
+      ? this.player.pos.y
+      : this.sampleGroundSurfaceY(this.player.pos.x, this.player.pos.y, this.player.pos.z);
+    const altitude = Math.max(0, this.player.pos.y - groundY);
+    const discState = computeShadowDiscState(
+      this.activeShadowConfig.shadowsActive,
+      this.player.grounded,
+      altitude,
+      this._shadowDiscState,
+    );
+    this.shadowDisc.visible = discState.visible;
+    if (discState.visible) {
+      this.shadowDisc.position.set(this.player.pos.x, groundY + 0.06, this.player.pos.z);
+      this.shadowDisc.scale.setScalar(discState.scale);
+      this.shadowDiscMat.opacity = discState.opacity;
     }
 
-    // Keep directional sun/moon shadow frustum aligned with the visible sky dome sun/moon
-    if (this.keyLight.castShadow) {
-      this.keyLight.position.set(
-        this.player.pos.x + this._sunDir.x * 240,
-        this.player.pos.y + Math.max(58, this._sunDir.y * 240),
-        this.player.pos.z + this._sunDir.z * 240,
+    // Keep texel-snapped directional sun/moon shadow frustum locked to Spider-Man (zero shimmer, zero GC)
+    if (this.activeShadowConfig.shadowsActive) {
+      computeTexelSnappedShadowPose(
+        this.player.pos.x,
+        this.player.pos.y,
+        this.player.pos.z,
+        this._sunDir,
+        this.activeShadowConfig.frustumHalfSize,
+        this.activeShadowConfig.effectiveMapSize,
+        this.activeShadowConfig.lightDist,
+        this.keyLight.target.position,
+        this.keyLight.position,
       );
-      this.keyLight.target.position.set(this.player.pos.x, this.player.pos.y, this.player.pos.z);
       this.keyLight.target.updateMatrixWorld();
     }
 

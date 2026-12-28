@@ -17,8 +17,20 @@ export { createLatverianWitchRig };
  * (Scarlet Witch crimson hex shield, Doctor Doom emerald field, God Emperor Doom golden barrier).
  * Zero extra WebGL lights — pure emissive/additive MeshBasicMaterial.
  */
+function enableRigShadows(group: THREE.Object3D): void {
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = obj.material;
+    if (mat instanceof THREE.MeshStandardMaterial && !mat.transparent) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+}
+
 export function createBossRig(bossId: BossId): VillainRig {
   const rig = createBaseBossRig(bossId);
+  enableRigShadows(rig.bodyGroup);
 
   if (bossId === 'scarlet-witch' || bossId === 'dr-doom' || bossId === 'god-emperor-doom') {
     const shieldColor =
@@ -91,6 +103,7 @@ function makeSimpleMinionRig(builder: (ctx: {
   const hitMats: THREE.MeshStandardMaterial[] = [];
 
   const parts = builder({ root, bodyGroup, geos, mats, hitMats });
+  enableRigShadows(bodyGroup);
   const cocoon = createWebCocoon(parts.cocoonR, parts.cocoonH, parts.cocoonY);
   root.add(cocoon.group);
   geos.push(...cocoon.geometries);
@@ -456,12 +469,16 @@ export class BattleworldVisualSystem {
         const slab = new THREE.Mesh(this.unitBoxGeo, this.slabMat);
         slab.scale.set(p.width, p.thickness, p.depth);
         slab.position.y = -p.thickness * 0.5;
+        slab.castShadow = true;
+        slab.receiveShadow = true;
         g.add(slab);
 
         // Golden imperial border rim
         const rim = new THREE.Mesh(this.unitBoxGeo, this.goldTrimMat);
         rim.scale.set(p.width + 0.45, p.thickness * 0.55, p.depth + 0.45);
         rim.position.y = -p.thickness * 0.6;
+        rim.castShadow = true;
+        rim.receiveShadow = true;
         g.add(rim);
 
         // Glowing underside golden energy core
@@ -474,6 +491,8 @@ export class BattleworldVisualSystem {
         if (p.hasMonolith) {
           const mono = new THREE.Mesh(this.monolithGeo, this.monolithMat);
           mono.position.set(p.width * 0.32, 6.0, -p.depth * 0.32);
+          mono.castShadow = true;
+          mono.receiveShadow = true;
           g.add(mono);
 
           const crown = new THREE.Mesh(this.unitBoxGeo, this.glowEdgeMat);
