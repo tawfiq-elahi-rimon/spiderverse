@@ -19,6 +19,11 @@ import {
 import type { SkyPreset } from './courses';
 import type { GraphicsQualityConfig } from './graphicsConfig';
 import {
+  createDhakaPbrTextureSet,
+  getTargetAnisotropy,
+  type DhakaPbrTextureSet,
+} from './pbrTextures';
+import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
   createDhakaBillboardTexture,
@@ -49,6 +54,7 @@ export interface TrainPositionSample {
 export interface CityVisuals {
   group: THREE.Group;
   chunks: SpatialChunk[];
+  pbr: DhakaPbrTextureSet;
   updateMetroTrains: (dt: number, simTime: number) => void;
   getTrainWorldPositions: () => TrainPositionSample[];
   getTrainColliders: () => TrainCollider[];
@@ -162,6 +168,17 @@ export function buildCityScene(
 ): CityVisuals {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
+  const cityTextures: THREE.Texture[] = [];
+  const pbrNormalBindings: Array<{
+    mat: THREE.MeshStandardMaterial;
+    normalMap: THREE.Texture;
+  }> = [];
+
+  const initialAniso = Math.min(8, Math.max(1, maxAnisotropy));
+  const pbr = createDhakaPbrTextureSet(initialAniso);
+  disposables.push(pbr);
+  let currentPbrEnabled = true;
+  let currentAnisotropy = initialAniso;
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
@@ -173,7 +190,15 @@ export function buildCityScene(
   };
   const trackTex = <T extends THREE.Texture>(t: T): T => {
     disposables.push(t);
+    cityTextures.push(t);
     return t;
+  };
+  const bindNormal = (
+    mat: THREE.MeshStandardMaterial,
+    normalMap: THREE.Texture,
+  ): THREE.MeshStandardMaterial => {
+    pbrNormalBindings.push({ mat, normalMap });
+    return mat;
   };
 
   const staticGroup = new THREE.Group();
@@ -262,31 +287,86 @@ export function buildCityScene(
   groundDisc.receiveShadow = true;
   staticGroup.add(groundDisc);
 
-  // --- 2. Core Materials (Viaduct, Terracotta, Arched Steel, MRT Livery) ---
-  const roadTex = trackTex(createBegumRokeyaRoadTexture(maxAnisotropy));
-  const roadMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: roadTex,
-      roughness: 0.56,
-      metalness: 0.08,
-    }),
+  // --- 2. Core Materials (Viaduct, Terracotta, Arched Steel, MRT Livery) with Procedural PBR Maps ---
+  const roadTex = trackTex(createBegumRokeyaRoadTexture(initialAniso));
+  const roadAsphaltNormal = pbr.cloneRepeat(pbr.asphaltNormal, 4, 16);
+  const roadMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        map: roadTex,
+        normalMap: roadAsphaltNormal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.68,
+        metalness: 0.06,
+      }),
+    ),
+    roadAsphaltNormal,
   );
-  const zebraTex = trackTex(createZebraCrossingTexture(maxAnisotropy));
+  const zebraTex = trackTex(createZebraCrossingTexture(initialAniso));
   const zebraMat = trackMat(
     new THREE.MeshBasicMaterial({
       map: zebraTex,
       transparent: true,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     }),
   );
-  const concreteViaductMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xd0cec8, roughness: 0.82, metalness: 0.04 }),
+
+  const viaductConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 10);
+  const viaductConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 10);
+  const concreteViaductMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe6e4de,
+        map: viaductConcreteAlbedo,
+        normalMap: viaductConcreteNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.84,
+        metalness: 0.04,
+      }),
+    ),
+    viaductConcreteNormal,
   );
-  const sleeperMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x87898f, roughness: 0.9 }),
+  const pierConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 2, 2);
+  const pierConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 2, 2);
+  const pierConcreteMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe2dfd8,
+        map: pierConcreteAlbedo,
+        normalMap: pierConcreteNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.85,
+        metalness: 0.04,
+      }),
+    ),
+    pierConcreteNormal,
   );
-  const darkConcreteMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x62656e, roughness: 0.88 }),
+  const sleeperMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa6a8ae,
+        map: pbr.concreteAlbedo,
+        normalMap: pbr.concreteNormal,
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        roughness: 0.9,
+      }),
+    ),
+    pbr.concreteNormal,
+  );
+  const darkConcreteMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x82858e,
+        map: viaductConcreteAlbedo,
+        normalMap: viaductConcreteNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.88,
+      }),
+    ),
+    viaductConcreteNormal,
   );
   const railSteelMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.38, metalness: 0.72 }),
@@ -311,7 +391,7 @@ export function buildCityScene(
       opacity: 0.82,
     }),
   );
-  const terracottaTex = trackTex(createTerracottaBrickTexture(maxAnisotropy));
+  const terracottaTex = trackTex(createTerracottaBrickTexture(initialAniso));
   const terracottaMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: terracottaTex,
@@ -319,8 +399,34 @@ export function buildCityScene(
       metalness: 0.04,
     }),
   );
-  const sidewalkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xa6a39d, roughness: 0.88 }));
-  const medianMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b7a44, roughness: 0.85 }));
+  const sidewalkAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 18);
+  const sidewalkNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 18);
+  const sidewalkMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8c5be,
+        map: sidewalkAlbedo,
+        normalMap: sidewalkNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.88,
+      }),
+    ),
+    sidewalkNormal,
+  );
+  const medianGrassAlbedo = pbr.cloneRepeat(pbr.grassAlbedo, 1, 18);
+  const medianGrassNormal = pbr.cloneRepeat(pbr.grassNormal, 1, 18);
+  const medianMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa2be94,
+        map: medianGrassAlbedo,
+        normalMap: medianGrassNormal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.90,
+      }),
+    ),
+    medianGrassNormal,
+  );
 
   // --- 3. Multi-Lane Begum Rokeya Sarani + Elevated MRT-6 Viaduct (Chunked per 280m Sector) ---
   const segStep = 140;
@@ -487,8 +593,20 @@ export function buildCityScene(
 
   // --- 5. East-West Dhaka Arterial Roads & Crisp Zebra Crossings ---
   const ewRoadGeo = trackGeo(new THREE.PlaneGeometry(3600, 22));
-  const ewRoadMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x353842, roughness: 0.68, metalness: 0.06 }),
+  const ewAsphaltAlbedo = pbr.cloneRepeat(pbr.asphaltAlbedo, 160, 1.4);
+  const ewAsphaltNormal = pbr.cloneRepeat(pbr.asphaltNormal, 160, 1.4);
+  const ewRoadMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd0d4dc,
+        map: ewAsphaltAlbedo,
+        normalMap: ewAsphaltNormal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.72,
+        metalness: 0.05,
+      }),
+    ),
+    ewAsphaltNormal,
   );
   const zebraGeo = trackGeo(new THREE.PlaneGeometry(34, 6.4));
   const ewZCoords = [-1820, -900, 75, 1460, 2760];
@@ -511,17 +629,35 @@ export function buildCityScene(
   }
 
   // --- 6. Agargaon / Taltola Lake & Park Greenery (East) + Old Tejgaon Airport Runway (East) ---
-  const parkGrassMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3e7d45, roughness: 0.92 }));
+  const parkGrassAlbedo = pbr.cloneRepeat(pbr.grassAlbedo, 28, 28);
+  const parkGrassNormal = pbr.cloneRepeat(pbr.grassNormal, 28, 28);
+  const parkGrassMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa2be94,
+        map: parkGrassAlbedo,
+        normalMap: parkGrassNormal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.92,
+      }),
+    ),
+    parkGrassNormal,
+  );
   const lakeBedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0b2a34, roughness: 0.95 }));
-  const lakeWaterMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1d849c,
-      roughness: 0.18,
-      metalness: 0.35,
-      transparent: true,
-      opacity: 0.82,
-      side: THREE.DoubleSide,
-    }),
+  const lakeWaterMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1d849c,
+        normalMap: pbr.waterNormal,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.18,
+        metalness: 0.35,
+        transparent: true,
+        opacity: 0.82,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    pbr.waterNormal,
   );
 
   const lakeChunk = getOrCreateChunk(AGARGAON_LAKE.centerX, AGARGAON_LAKE.centerZ);
@@ -580,14 +716,42 @@ export function buildCityScene(
   airfieldGrp.position.set(TEJGAON_RUNWAY.centerX, 0.05, TEJGAON_RUNWAY.centerZ);
   airfieldGrp.rotation.y = TEJGAON_RUNWAY.rotationY;
 
+  const airfieldGrassAlbedo = pbr.cloneRepeat(pbr.grassAlbedo, 22, 62);
+  const airfieldGrassNormal = pbr.cloneRepeat(pbr.grassNormal, 22, 62);
+  const airfieldGrassMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa2be94,
+        map: airfieldGrassAlbedo,
+        normalMap: airfieldGrassNormal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.92,
+      }),
+    ),
+    airfieldGrassNormal,
+  );
   const grassField = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(TEJGAON_RUNWAY.width, TEJGAON_RUNWAY.length)),
-    parkGrassMat,
+    airfieldGrassMat,
   );
   grassField.rotation.x = -Math.PI / 2;
   airfieldGrp.add(grassField);
 
-  const runwayMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565a63, roughness: 0.76 }));
+  const runwayAlbedo = pbr.cloneRepeat(pbr.runwayAlbedo, 1, 22);
+  const runwayNormal = pbr.cloneRepeat(pbr.runwayNormal, 3, 66);
+  const runwayMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8dce4,
+        map: runwayAlbedo,
+        normalMap: runwayNormal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.76,
+        metalness: 0.04,
+      }),
+    ),
+    runwayNormal,
+  );
   const runwayStrip = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(58, TEJGAON_RUNWAY.length - 120)),
     runwayMat,
@@ -596,7 +760,14 @@ export function buildCityScene(
   runwayStrip.position.y = 0.04;
   airfieldGrp.add(runwayStrip);
 
-  const stripeMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xf1f5f9 }));
+  const stripeMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xf1f5f9,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
   const stripeGeo = trackGeo(new THREE.PlaneGeometry(3.2, 44));
   for (let rz = -560; rz <= 560; rz += 92) {
     const stripe = new THREE.Mesh(stripeGeo, stripeMat);
@@ -626,9 +797,9 @@ export function buildCityScene(
   piersByChunk.forEach((list, key) => {
     const ch = chunkMap.get(key);
     if (!ch || list.length === 0) return;
-    const pierColMesh = new THREE.InstancedMesh(pierColGeo, concreteViaductMat, list.length);
-    const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, concreteViaductMat, list.length);
-    const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, concreteViaductMat, list.length);
+    const pierColMesh = new THREE.InstancedMesh(pierColGeo, pierConcreteMat, list.length);
+    const pierFlareMesh = new THREE.InstancedMesh(pierFlareGeo, pierConcreteMat, list.length);
+    const pierCapMesh = new THREE.InstancedMesh(pierCapGeo, pierConcreteMat, list.length);
 
     for (let idx = 0; idx < list.length; idx++) {
       const p = list[idx];
@@ -693,8 +864,20 @@ export function buildCityScene(
   const signGeo = trackGeo(new THREE.PlaneGeometry(26, 5.2));
   const portalSignGeo = trackGeo(new THREE.PlaneGeometry(11.6, 2.2));
 
-  const platformDeckMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xd9d6cf, roughness: 0.84, metalness: 0.03 }),
+  const platformConcreteAlbedo = pbr.cloneRepeat(pbr.concreteAlbedo, 1, 8);
+  const platformConcreteNormal = pbr.cloneRepeat(pbr.concreteNormal, 1, 8);
+  const platformDeckMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xebe8e1,
+        map: platformConcreteAlbedo,
+        normalMap: platformConcreteNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.84,
+        metalness: 0.03,
+      }),
+    ),
+    platformConcreteNormal,
   );
   const yellowTactileMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.52, metalness: 0.05 }),
@@ -1473,24 +1656,31 @@ export function buildCityScene(
     // Gentle cloud drift
     cloudGroup.position.x = Math.sin(simTime * 0.015) * 90;
     cloudGroup.position.z = ((simTime * 2.8) % 900) - 450;
+
+    // Animated Agargaon Lake shimmering water-ripple normal map scroll (zero per-frame GC)
+    if (currentPbrEnabled) {
+      pbr.waterNormal.offset.x = (pbr.waterNormal.offset.x + safeDt * 0.018) % 1;
+      pbr.waterNormal.offset.y = (pbr.waterNormal.offset.y + safeDt * 0.012) % 1;
+    }
   };
 
   // --- 10. Authentic Dhaka Buildings (Chunked Batched InstancedMesh — Single Source of Truth with Colliders!) ---
   const facadeMaterials: THREE.MeshStandardMaterial[] = [];
   const facadePbrRefs: Array<{
-    bumpMap: THREE.Texture;
+    normalMap: THREE.Texture;
     roughnessMap: THREE.Texture;
     isGlass: boolean;
   }> = [];
   for (let i = 0; i < 6; i++) {
-    const texSet = createFacadeTextureSet(i, maxAnisotropy);
+    const texSet = createFacadeTextureSet(i, initialAniso);
     trackTex(texSet.map);
     trackTex(texSet.emissiveMap);
+    trackTex(texSet.normalMap);
     trackTex(texSet.bumpMap);
     trackTex(texSet.roughnessMap);
     const isGlass = i === 5;
     facadePbrRefs.push({
-      bumpMap: texSet.bumpMap,
+      normalMap: texSet.normalMap,
       roughnessMap: texSet.roughnessMap,
       isGlass,
     });
@@ -1501,8 +1691,8 @@ export function buildCityScene(
           emissive: new THREE.Color(0xf5b76e),
           emissiveMap: texSet.emissiveMap,
           emissiveIntensity: 0.14, // Dynamically tuned by applyLightingMood(preset)
-          bumpMap: texSet.bumpMap,
-          bumpScale: isGlass ? 0.14 : 0.32,
+          normalMap: texSet.normalMap,
+          normalScale: new THREE.Vector2(isGlass ? 0.35 : 0.55, isGlass ? 0.35 : 0.55),
           roughnessMap: texSet.roughnessMap,
           roughness: 1.0, // Driven by roughnessMap: concrete ~0.82-0.91, recessed glass ~0.30-0.38
           metalness: isGlass ? 0.34 : 0.04,
@@ -1511,12 +1701,50 @@ export function buildCityScene(
     );
   }
 
-  const roofMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x8e8a82, roughness: 0.90, metalness: 0.03 }));
-  const curbMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xa9a399, roughness: 0.86, metalness: 0.03 }));
-  const ledgeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb4aea4, roughness: 0.85, metalness: 0.04 }));
+  const roofAlbedo = pbr.cloneRepeat(pbr.rooftopAlbedo, 2, 2);
+  const roofNormal = pbr.cloneRepeat(pbr.rooftopNormal, 2, 2);
+  const roofMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8d3ca,
+        map: roofAlbedo,
+        normalMap: roofNormal,
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        roughness: 0.90,
+        metalness: 0.03,
+      }),
+    ),
+    roofNormal,
+  );
+  const curbMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8c2b8,
+        map: pbr.concreteAlbedo,
+        normalMap: pbr.concreteNormal,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.86,
+        metalness: 0.03,
+      }),
+    ),
+    pbr.concreteNormal,
+  );
+  const ledgeMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd2ccc2,
+        map: pbr.concreteAlbedo,
+        normalMap: pbr.concreteNormal,
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        roughness: 0.85,
+        metalness: 0.04,
+      }),
+    ),
+    pbr.concreteNormal,
+  );
   const shopMaterials: THREE.MeshBasicMaterial[] = [];
   for (let s = 0; s < 6; s++) {
-    const stex = trackTex(createShopfrontTexture(s, maxAnisotropy));
+    const stex = trackTex(createShopfrontTexture(s, initialAniso));
     shopMaterials.push(trackMat(new THREE.MeshBasicMaterial({ map: stex })));
   }
 
@@ -1775,7 +2003,19 @@ export function buildCityScene(
   const tankGeo = trackGeo(new THREE.CylinderGeometry(1.05, 1.1, 2.2, 10));
   const blackTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.62, metalness: 0.08 }));
   const blueTankMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x235e96, roughness: 0.58, metalness: 0.08 }));
-  const stairHouseMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xbdb5aa, roughness: 0.88, metalness: 0.03 }));
+  const stairHouseMat = bindNormal(
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd6cfc5,
+        map: pbr.concreteAlbedo,
+        normalMap: pbr.concreteNormal,
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        roughness: 0.88,
+        metalness: 0.03,
+      }),
+    ),
+    pbr.concreteNormal,
+  );
   const acUnitMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b828a, roughness: 0.65, metalness: 0.32 }));
   const antennaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x565d68, roughness: 0.45, metalness: 0.72 }));
   const antennaGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.22, 1, 6));
@@ -2160,8 +2400,6 @@ export function buildCityScene(
   // Initial train placement
   updateMetroTrains(0.016, 0);
 
-  let currentPbrEnabled = true;
-
   const setBoundaryIntensity = (alpha: number, simTime: number): void => {
     const clamped = Math.max(0, Math.min(1, alpha));
     const pulse = 0.85 + 0.15 * Math.sin(simTime * 6.0);
@@ -2189,12 +2427,30 @@ export function buildCityScene(
   };
 
   const applyGraphicsConfig = (cfg: GraphicsQualityConfig): void => {
+    const targetAniso = getTargetAnisotropy(cfg.quality, maxAnisotropy);
+    if (targetAniso !== currentAnisotropy) {
+      currentAnisotropy = targetAniso;
+      pbr.setAnisotropy(targetAniso);
+      for (let i = 0; i < cityTextures.length; i++) {
+        const tex = cityTextures[i];
+        if (tex.anisotropy !== targetAniso) {
+          tex.anisotropy = targetAniso;
+          tex.needsUpdate = true;
+        }
+      }
+    }
+
     if (cfg.enablePBRMaps !== currentPbrEnabled) {
       currentPbrEnabled = cfg.enablePBRMaps;
+      for (let i = 0; i < pbrNormalBindings.length; i++) {
+        const binding = pbrNormalBindings[i];
+        binding.mat.normalMap = cfg.enablePBRMaps ? binding.normalMap : null;
+        binding.mat.needsUpdate = true;
+      }
       for (let i = 0; i < facadeMaterials.length; i++) {
         const mat = facadeMaterials[i];
         const ref = facadePbrRefs[i];
-        mat.bumpMap = cfg.enablePBRMaps ? ref.bumpMap : null;
+        mat.normalMap = cfg.enablePBRMaps ? ref.normalMap : null;
         mat.roughnessMap = cfg.enablePBRMaps ? ref.roughnessMap : null;
         mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.36 : 0.86;
         mat.needsUpdate = true;
@@ -2208,6 +2464,7 @@ export function buildCityScene(
   return {
     group,
     chunks: spatialChunks,
+    pbr,
     updateMetroTrains,
     getTrainWorldPositions: () => trainSamples,
     getTrainColliders: () => trainColliders,

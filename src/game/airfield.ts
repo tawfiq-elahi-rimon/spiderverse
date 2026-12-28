@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { TEJGAON_RUNWAY } from './courses';
+import type { GraphicsQualityConfig } from './graphicsConfig';
+import type { DhakaPbrTextureSet } from './pbrTextures';
 
 /** Apron, taxiway links, parking stands and helipads east of the runway (runway-local space). */
 
@@ -17,7 +19,11 @@ export function runwayToWorld(x: number, y: number, z: number, out = new THREE.V
   return out.set(TEJGAON_RUNWAY.centerX + x * c + z * s, y, TEJGAON_RUNWAY.centerZ - x * s + z * c);
 }
 
-export function createAirfield(): { group: THREE.Group; dispose: () => void } {
+export function createAirfield(pbr?: DhakaPbrTextureSet): {
+  group: THREE.Group;
+  applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
+  dispose: () => void;
+} {
   const group = new THREE.Group();
   group.position.set(TEJGAON_RUNWAY.centerX, 0, TEJGAON_RUNWAY.centerZ);
   group.rotation.y = TEJGAON_RUNWAY.rotationY;
@@ -27,10 +33,47 @@ export function createAirfield(): { group: THREE.Group; dispose: () => void } {
     return r;
   };
 
-  const concrete = track(new THREE.MeshStandardMaterial({ color: 0x8b909a, roughness: 0.85 }));
-  const padMat = track(new THREE.MeshStandardMaterial({ color: 0x6b7079, roughness: 0.8 }));
-  const yellow = track(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-  const white = track(new THREE.MeshBasicMaterial({ color: 0xf8fafc }));
+  const apronAlbedo = pbr ? pbr.cloneRepeat(pbr.concreteAlbedo, 6, 15) : null;
+  const apronNormal = pbr ? pbr.cloneRepeat(pbr.concreteNormal, 6, 15) : null;
+  const padAlbedo = pbr ? pbr.cloneRepeat(pbr.concreteAlbedo, 2, 2) : null;
+  const padNormal = pbr ? pbr.cloneRepeat(pbr.concreteNormal, 2, 2) : null;
+
+  const concrete = track(
+    new THREE.MeshStandardMaterial({
+      color: apronAlbedo ? 0xb4b8c0 : 0x8b909a,
+      map: apronAlbedo,
+      normalMap: apronNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.86,
+      metalness: 0.03,
+    }),
+  );
+  const padMat = track(
+    new THREE.MeshStandardMaterial({
+      color: padAlbedo ? 0x8e939c : 0x6b7079,
+      map: padAlbedo,
+      normalMap: padNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.82,
+      metalness: 0.04,
+    }),
+  );
+  const yellow = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  const white = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
   const unit = track(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
 
   const slab = (mat: THREE.Material, x: number, y: number, z: number, w: number, d: number) => {
@@ -70,5 +113,15 @@ export function createAirfield(): { group: THREE.Group; dispose: () => void } {
     slab(white, pad.x, PAD_Y + 0.002, pad.z, 5.4, 1.6);
   }
 
-  return { group, dispose: () => disposables.forEach((d) => d.dispose()) };
+  let currentPbrEnabled = true;
+  const applyGraphicsConfig = (cfg: GraphicsQualityConfig) => {
+    if (cfg.enablePBRMaps === currentPbrEnabled) return;
+    currentPbrEnabled = cfg.enablePBRMaps;
+    concrete.normalMap = cfg.enablePBRMaps ? apronNormal : null;
+    concrete.needsUpdate = true;
+    padMat.normalMap = cfg.enablePBRMaps ? padNormal : null;
+    padMat.needsUpdate = true;
+  };
+
+  return { group, applyGraphicsConfig, dispose: () => disposables.forEach((d) => d.dispose()) };
 }

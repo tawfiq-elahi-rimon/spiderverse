@@ -5,6 +5,7 @@ export interface GraphicsQualityConfig {
   label: string;
   maxPixelRatio: number;
   chunkDrawRadius: number;
+  textureAnisotropy: number;
   enablePBRMaps: boolean;
   enableSoftShadows: boolean;
   enablePlanarReflections: boolean;
@@ -24,6 +25,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     label: 'High',
     maxPixelRatio: 2.0,
     chunkDrawRadius: 1150,
+    textureAnisotropy: 8,
     enablePBRMaps: true,
     enableSoftShadows: true,
     enablePlanarReflections: true,
@@ -38,6 +40,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     label: 'Medium',
     maxPixelRatio: 1.5,
     chunkDrawRadius: 820,
+    textureAnisotropy: 4,
     enablePBRMaps: true,
     enableSoftShadows: true,
     enablePlanarReflections: false,
@@ -52,6 +55,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     label: 'Low',
     maxPixelRatio: 1.0,
     chunkDrawRadius: 560,
+    textureAnisotropy: 1,
     enablePBRMaps: false,
     enableSoftShadows: false,
     enablePlanarReflections: false,

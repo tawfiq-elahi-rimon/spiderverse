@@ -7,6 +7,8 @@ import { TEJGAON_RUNWAY } from './courses';
 import { createHelicopterFleet, type HelicopterFleet } from './helicopters';
 import { createRunwayTraffic, RUNWAY_Y, type RunwayTraffic } from './runwayTraffic';
 import { createSkyline } from './skyline';
+import type { GraphicsQualityConfig } from './graphicsConfig';
+import type { DhakaPbrTextureSet } from './pbrTextures';
 import type { BuildingBox, PlayerSimState, Vec3 } from './types';
 
 /** Everything that flies (or is parked) over Dhaka, behind one interface for the engine. */
@@ -25,6 +27,7 @@ export interface Aviation {
   runway: RunwayTraffic;
   update: (dt: number, focus: Vec3) => void;
   setAirfieldVisible: (visible: boolean) => void;
+  applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
   soundState: (listener: Vec3) => AviationSoundState;
   /** Gentle shove if the player is close to an explosion. Returns distances of new blasts. */
   applyExplosions: (player: PlayerSimState) => number[];
@@ -34,9 +37,13 @@ export interface Aviation {
 const CRUISE_SPEED = 55;
 const CRUISE_LEG = 1700;
 
-export function createAviation(buildings: BuildingBox[], rng: () => number = Math.random): Aviation {
+export function createAviation(
+  buildings: BuildingBox[],
+  rng: () => number = Math.random,
+  pbr?: DhakaPbrTextureSet,
+): Aviation {
   const group = new THREE.Group();
-  const airfield = createAirfield();
+  const airfield = createAirfield(pbr);
   const runway = createRunwayTraffic(rng);
   const fx = createAviationFx();
   const helicopters = createHelicopterFleet(createSkyline(buildings), fx, rng);
@@ -189,5 +196,16 @@ export function createAviation(buildings: BuildingBox[], rng: () => number = Mat
 
   update(0, { x: TEJGAON_RUNWAY.centerX, y: 0, z: TEJGAON_RUNWAY.centerZ });
 
-  return { group, contacts, helicopters, runway, update, setAirfieldVisible, soundState, applyExplosions, dispose };
+  return {
+    group,
+    contacts,
+    helicopters,
+    runway,
+    update,
+    setAirfieldVisible,
+    applyGraphicsConfig: airfield.applyGraphicsConfig,
+    soundState,
+    applyExplosions,
+    dispose,
+  };
 }

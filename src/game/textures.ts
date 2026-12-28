@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SkyPreset } from './courses';
+import { canvasHeightDataToNormalTexture, tileableFbm2D } from './pbrTextures';
 
 export interface DhakaPalette {
   name: string;
@@ -94,6 +95,7 @@ export function createFacadeTextureSet(
 ): {
   map: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
@@ -107,7 +109,7 @@ export function createFacadeTextureSet(
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = w;
   colorCanvas.height = h;
-  const ctx = colorCanvas.getContext('2d')!;
+  const ctx = colorCanvas.getContext('2d', { willReadFrequently: true })!;
 
   const emissiveCanvas = document.createElement('canvas');
   emissiveCanvas.width = w;
@@ -117,7 +119,7 @@ export function createFacadeTextureSet(
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = w;
   bumpCanvas.height = h;
-  const bctx = bumpCanvas.getContext('2d')!;
+  const bctx = bumpCanvas.getContext('2d', { willReadFrequently: true })!;
 
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = w;
@@ -142,14 +144,39 @@ export function createFacadeTextureSet(
   rctx.fillStyle = isGlass ? '#c2c2c2' : '#dcdcdc';
   rctx.fillRect(0, 0, w, h);
 
-  // Subtle monsoon plaster grain & weathering streaks (wrapped cleanly)
+  // Subtle multi-octave FBM concrete/plaster grain & monsoon weathering (wrapped cleanly)
   if (!isGlass) {
-    for (let i = 0; i < 65; i++) {
+    const wallImg = ctx.getImageData(0, 0, w, h);
+    const bumpImg = bctx.getImageData(0, 0, w, h);
+    const wd = wallImg.data;
+    const bd = bumpImg.data;
+    const seedBase = 3100 + paletteIndex * 419;
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const grain = tileableFbm2D(u, v, 16, 32, 3, seedBase, 0.55) - 0.5;
+        const stain = tileableFbm2D(u, v, 4, 8, 3, seedBase + 131, 0.5) - 0.5;
+        const delta = grain * 18 + stain * 16;
+        const idx = (y * w + x) * 4;
+        wd[idx] = Math.max(0, Math.min(255, Math.round(wd[idx] + delta)));
+        wd[idx + 1] = Math.max(0, Math.min(255, Math.round(wd[idx + 1] + delta * 0.98)));
+        wd[idx + 2] = Math.max(0, Math.min(255, Math.round(wd[idx + 2] + delta * 0.94)));
+        const bVal = Math.max(0, Math.min(255, Math.round(bd[idx] + grain * 34)));
+        bd[idx] = bVal;
+        bd[idx + 1] = bVal;
+        bd[idx + 2] = bVal;
+      }
+    }
+    ctx.putImageData(wallImg, 0, 0);
+    bctx.putImageData(bumpImg, 0, 0);
+
+    for (let i = 0; i < 45; i++) {
       const rx = rand() * w;
       const ry = rand() * h;
-      const rw = 6 + rand() * 24;
-      const rh = 10 + rand() * 38;
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(42, 36, 32, 0.055)' : 'rgba(250, 245, 236, 0.055)';
+      const rw = 6 + rand() * 22;
+      const rh = 10 + rand() * 36;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(42, 36, 32, 0.045)' : 'rgba(250, 245, 236, 0.045)';
       ctx.fillRect(rx, ry, rw, rh);
       // Slight roughness variation on weathered plaster patches (0.80 - 0.92)
       rctx.fillStyle = rand() > 0.5 ? '#d0d0d0' : '#e8e8e8';
@@ -304,12 +331,23 @@ export function createFacadeTextureSet(
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = maxAnisotropy;
 
+  // Convert architectural height canvas (recessed windows, mullions, slabs, pilasters & plaster grain)
+  // into a crisp tangent-space normal map via Sobel gradient filter
+  const heightData = bctx.getImageData(0, 0, w, h).data;
+  const normalMap = canvasHeightDataToNormalTexture(
+    heightData,
+    w,
+    h,
+    isGlass ? 1.15 : 1.75,
+    maxAnisotropy,
+  );
+
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.anisotropy = maxAnisotropy;
 
-  return { map, emissiveMap, bumpMap, roughnessMap };
+  return { map, emissiveMap, normalMap, bumpMap, roughnessMap };
 }
 
 const DHAKA_SHOPS = [
@@ -503,49 +541,69 @@ export function createTerracottaBrickTexture(maxAnisotropy: number): THREE.Canva
 }
 
 /**
- * Generates Begum Rokeya Sarani 6-lane Dhaka asphalt road texture with crisp yellow curbs & dashed white lane markings.
+ * Generates Begum Rokeya Sarani 6-lane Dhaka asphalt road texture with procedural
+ * mineral aggregate noise, wheel-track weathering, crisp yellow curbs & dashed white lane markings.
  */
 export function createBegumRokeyaRoadTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const w = 256;
+  const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  const rand = seeded(77819);
 
-  // Crisp realistic multi-lane asphalt
-  const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, '#5a5c63');
-  grad.addColorStop(0.06, '#363942');
-  grad.addColorStop(0.45, '#2f323b');
-  grad.addColorStop(0.5, '#5b5e66'); // median concrete base
-  grad.addColorStop(0.55, '#2f323b');
-  grad.addColorStop(0.94, '#363942');
-  grad.addColorStop(1, '#5a5c63');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+  // Rich procedural dark-charcoal Dhaka asphalt with mineral aggregate speckle & wheel-track weathering
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    const v = y / h;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
 
-  // Subtle tire-wear track shading
-  ctx.fillStyle = 'rgba(20, 22, 28, 0.22)';
-  ctx.fillRect(36, 0, 22, h);
-  ctx.fillRect(82, 0, 22, h);
-  ctx.fillRect(150, 0, 22, h);
-  ctx.fillRect(196, 0, 22, h);
+      // Shoulder curb band & median concrete base vs dark asphalt carriageways
+      const isOuterShoulder = u < 0.045 || u > 0.955;
+      const isMedian = Math.abs(u - 0.5) < 0.036;
+      const broad = tileableFbm2D(u, v, 6, 6, 4, 4111, 0.55);
+      const grit = tileableFbm2D(u, v, 48, 48, 3, 4219, 0.55);
+      const speckle = rand();
 
-  // Bright continuous yellow roadside & median curb stripes (matching Reference 1 & Reference 2!)
+      let tone: number;
+      if (isOuterShoulder || isMedian) {
+        tone = 94 + (broad - 0.5) * 18 + (grit - 0.5) * 16 + (speckle - 0.5) * 10;
+      } else {
+        // Dark asphalt lanes with subtle wheel-track darkening along each lane center
+        const laneDist1 = Math.min(Math.abs(u - 0.145), Math.abs(u - 0.275), Math.abs(u - 0.40));
+        const laneDist2 = Math.min(Math.abs(u - 0.60), Math.abs(u - 0.725), Math.abs(u - 0.855));
+        const laneDist = Math.min(laneDist1, laneDist2);
+        const wheelDarken = Math.exp(-Math.pow(laneDist / 0.034, 2)) * 13;
+        const mineralSpark = speckle > 0.88 ? (speckle - 0.88) * 90 : (speckle - 0.5) * 9;
+        tone = 52 + broad * 16 + (grit - 0.5) * 16 + mineralSpark - wheelDarken;
+      }
+
+      const idx = (y * w + x) * 4;
+      d[idx] = Math.max(0, Math.min(255, Math.round(tone * 0.98)));
+      d[idx + 1] = Math.max(0, Math.min(255, Math.round(tone * 1.0)));
+      d[idx + 2] = Math.max(0, Math.min(255, Math.round(tone * 1.06)));
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Bright continuous yellow roadside & median curb stripes (crisp over textured asphalt)
   ctx.fillStyle = '#facc15';
-  ctx.fillRect(8, 0, 7, h);
-  ctx.fillRect(w - 15, 0, 7, h);
-  ctx.fillRect(w * 0.5 - 10, 0, 5.5, h);
-  ctx.fillRect(w * 0.5 + 4.5, 0, 5.5, h);
+  ctx.fillRect(16, 0, 14, h);
+  ctx.fillRect(w - 30, 0, 14, h);
+  ctx.fillRect(w * 0.5 - 20, 0, 11, h);
+  ctx.fillRect(w * 0.5 + 9, 0, 11, h);
 
   // Crisp dashed white lane dividers (3 lanes each side)
   ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
   for (let y = 10; y < h; y += 64) {
-    ctx.fillRect(52, y, 4.2, 34);
-    ctx.fillRect(90, y, 4.2, 34);
-    ctx.fillRect(162, y, 4.2, 34);
-    ctx.fillRect(200, y, 4.2, 34);
+    ctx.fillRect(104, y, 8, 34);
+    ctx.fillRect(180, y, 8, 34);
+    ctx.fillRect(324, y, 8, 34);
+    ctx.fillRect(400, y, 8, 34);
   }
 
   const tex = new THREE.CanvasTexture(canvas);

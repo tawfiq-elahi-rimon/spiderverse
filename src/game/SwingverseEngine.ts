@@ -30,6 +30,7 @@ import {
   type CombatSimState,
 } from './combatSystem';
 import {
+  AGARGAON_LAKE,
   BUILTIN_COURSES,
   SKY_PRESETS,
   TEJGAON_RUNWAY,
@@ -317,7 +318,7 @@ export class SwingverseEngine {
     this.scene.add(this.traffic.group);
 
     // Old Tejgaon Airfield (Apron, Taxiways, 4 H Helipads, Parked Planes & Helis) + Dhaka Skies Aviation
-    this.aviation = createAviation(this.buildings);
+    this.aviation = createAviation(this.buildings, Math.random, this.cityVisuals.pbr);
     this.scene.add(this.aviation.group);
     const runwayHalf = Math.max(TEJGAON_RUNWAY.width, TEJGAON_RUNWAY.length) * 0.58;
     this.airfieldBounds.set(
@@ -652,6 +653,8 @@ export class SwingverseEngine {
           spawnParam === 'station' ||
           spawnParam === 'train' ||
           spawnParam === 'airfield' ||
+          spawnParam === 'street' ||
+          spawnParam === 'lake' ||
           spawnParam === 'boss' ||
           spawnParam === 'boss2' ||
           bossParam === 'final-gauntlet' ||
@@ -725,6 +728,23 @@ export class SwingverseEngine {
         pos: { x: pos.x, y: 0.09, z: pos.z },
         yaw: Math.atan2(lookAt.x - pos.x, lookAt.z - pos.z),
         pitch: 0.08,
+      };
+    }
+    if (spawnParam === 'street') {
+      // Ground-level Begum Rokeya Sarani viewpoint framing asphalt, MRT-6 concrete piers/viaduct & skyscrapers
+      const stZ = 215;
+      return {
+        pos: { x: getCorridorCenterX(stZ) + 11.2, y: 0.04, z: stZ },
+        yaw: Math.PI - 0.14,
+        pitch: -0.05,
+      };
+    }
+    if (spawnParam === 'lake') {
+      // Shoreline viewpoint framing Agargaon park grass, shimmering rippling lake water & skyline
+      return {
+        pos: { x: AGARGAON_LAKE.centerX - AGARGAON_LAKE.radiusX - 18, y: 0.05, z: AGARGAON_LAKE.centerZ + 45 },
+        yaw: Math.PI * 0.44,
+        pitch: 0.06,
       };
     }
     if (spawnParam === 'boss' || spawnParam === 'boss2') {
@@ -823,6 +843,7 @@ export class SwingverseEngine {
     this.camera.updateProjectionMatrix();
 
     this.cityVisuals.applyGraphicsConfig(cfg);
+    this.aviation.applyGraphicsConfig(cfg);
     this.traffic.setQuality(quality);
     this.applyHorizonFog();
 
