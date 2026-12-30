@@ -26,6 +26,19 @@ import {
 import { applyFoliageSubsurfaceScattering } from './subsurfaceRim';
 import type { SkyEnvironmentMode } from './skyEnvironment';
 import {
+  AVIATION_BEACON_HEX,
+  BEACON_UPDATE_INTERVAL_S,
+  FACADE_ARCHETYPE_SPECS,
+  ROOFTOP_CROWN_PALETTE,
+  computeAviationBeaconPulse,
+  computeFacadeEmissiveIntensity,
+  getDistantSilhouetteColorHex,
+  getFacadeAnisotropy,
+  isNightSkylineAccentVisible,
+  selectFacadeSlotForBuilding,
+  shouldHaveRooftopCrown,
+} from './skylineLighting';
+import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
   createDhakaBillboardTexture,
@@ -188,12 +201,15 @@ export function buildCityScene(
   const contactAoMeshes: THREE.Object3D[] = [];
 
   const initialAniso = Math.min(8, Math.max(1, maxAnisotropy));
+  const initialFacadeAniso = getFacadeAnisotropy('high', maxAnisotropy);
   const pbr = createDhakaPbrTextureSet(initialAniso);
   disposables.push(pbr);
   let currentPbrEnabled = true;
   let currentAoIntensity = 0.8;
   let currentContactAoEnabled = true;
   let currentAnisotropy = initialAniso;
+  let currentFacadeAnisotropy = initialFacadeAniso;
+  const facadeTextures: THREE.Texture[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
@@ -206,6 +222,11 @@ export function buildCityScene(
   const trackTex = <T extends THREE.Texture>(t: T): T => {
     disposables.push(t);
     cityTextures.push(t);
+    return t;
+  };
+  const trackFacadeTex = <T extends THREE.Texture>(t: T): T => {
+    disposables.push(t);
+    facadeTextures.push(t);
     return t;
   };
   const bindNormal = (
@@ -235,6 +256,7 @@ export function buildCityScene(
     bounds: THREE.Box3;
     group: THREE.Group;
     buildings: BuildingBox[];
+    shadowCasters: THREE.Object3D[];
   }
   const chunkMap = new Map<string, ChunkBuildRecord>();
   const tmpBoundPt = new THREE.Vector3();
@@ -254,6 +276,7 @@ export function buildCityScene(
         bounds: new THREE.Box3(),
         group: new THREE.Group(),
         buildings: [],
+        shadowCasters: [],
       };
       rec.group.name = `dhaka-chunk-${key}`;
       chunkMap.set(key, rec);
@@ -1821,6 +1844,32 @@ export function buildCityScene(
       pbr.waterNormal.offset.x = (pbr.waterNormal.offset.x + safeDt * 0.018) % 1;
       pbr.waterNormal.offset.y = (pbr.waterNormal.offset.y + safeDt * 0.012) % 1;
     }
+
+    // Throttled (~15 Hz) zero-GC night skyline accent sync & aviation warning beacon pulse (skipped completely in Daytime!)
+    if ((aviationBeaconMesh && aviationBeaconMesh.visible) || (rooftopCrownMesh && rooftopCrownMesh.visible)) {
+      beaconAccumS += safeDt;
+      if (beaconAccumS >= BEACON_UPDATE_INTERVAL_S) {
+        beaconAccumS = beaconAccumS % BEACON_UPDATE_INTERVAL_S;
+        syncNightAccentsWithChunks();
+        if (aviationBeaconMesh && aviationBeaconMesh.visible) {
+          const nBeacons = beaconPhases.length;
+          const modeScale = currentMetroVolumetricMode === 'sunset' ? 0.72 : 1.0;
+          for (let bIdx = 0; bIdx < nBeacons; bIdx++) {
+            if (beaconVisState[bIdx] === 0) continue;
+            const pulse = computeAviationBeaconPulse(simTime, beaconPhases[bIdx]) * modeScale;
+            beaconColorTmp.setRGB(
+              beaconBaseColor.r * (0.24 + pulse * 1.48),
+              beaconBaseColor.g * (0.16 + pulse * 0.92),
+              beaconBaseColor.b * (0.16 + pulse * 0.92),
+            );
+            aviationBeaconMesh.setColorAt(bIdx, beaconColorTmp);
+          }
+          if (aviationBeaconMesh.instanceColor) {
+            aviationBeaconMesh.instanceColor.needsUpdate = true;
+          }
+        }
+      }
+    }
   };
 
   // --- 10. Authentic Dhaka Buildings (Chunked Batched InstancedMesh — Single Source of Truth with Colliders!) ---
@@ -1828,21 +1877,25 @@ export function buildCityScene(
   const facadePbrRefs: Array<{
     normalMap: THREE.Texture;
     roughnessMap: THREE.Texture;
+    metalnessMap: THREE.Texture;
     aoMap: THREE.Texture;
     isGlass: boolean;
   }> = [];
-  for (let i = 0; i < 6; i++) {
-    const texSet = createFacadeTextureSet(i, initialAniso);
-    trackTex(texSet.map);
-    trackTex(texSet.emissiveMap);
-    trackTex(texSet.normalMap);
-    trackTex(texSet.bumpMap);
-    trackTex(texSet.roughnessMap);
-    trackTex(texSet.aoMap);
-    const isGlass = i === 5;
+  for (let i = 0; i < FACADE_ARCHETYPE_SPECS.length; i++) {
+    const spec = FACADE_ARCHETYPE_SPECS[i];
+    const texSet = createFacadeTextureSet(i, initialFacadeAniso);
+    trackFacadeTex(texSet.map);
+    trackFacadeTex(texSet.emissiveMap);
+    trackFacadeTex(texSet.normalMap);
+    trackFacadeTex(texSet.bumpMap);
+    trackFacadeTex(texSet.roughnessMap);
+    trackFacadeTex(texSet.metalnessMap);
+    trackFacadeTex(texSet.aoMap);
+    const isGlass = spec.isGlassCurtainWall;
     facadePbrRefs.push({
       normalMap: texSet.normalMap,
       roughnessMap: texSet.roughnessMap,
+      metalnessMap: texSet.metalnessMap,
       aoMap: texSet.aoMap,
       isGlass,
     });
@@ -1850,17 +1903,18 @@ export function buildCityScene(
       trackMat(
         new THREE.MeshStandardMaterial({
           map: texSet.map,
-          emissive: new THREE.Color(0xf5b76e),
+          emissive: new THREE.Color(0xffffff),
           emissiveMap: texSet.emissiveMap,
-          emissiveIntensity: 0.14, // Dynamically tuned by applyLightingMood(preset)
+          emissiveIntensity: 0.0,
           normalMap: texSet.normalMap,
           normalScale: new THREE.Vector2(isGlass ? 0.35 : 0.55, isGlass ? 0.35 : 0.55),
           roughnessMap: texSet.roughnessMap,
-          roughness: 1.0, // Driven by roughnessMap: glossy glass ~0.11-0.18, matte concrete ~0.82-0.94
+          roughness: 1.0,
+          metalnessMap: texSet.metalnessMap,
+          metalness: 1.0,
           aoMap: texSet.aoMap,
           aoMapIntensity: currentAoIntensity,
-          vertexColors: true, // Subtle ground-contact AO darkening along bottom ~5-8m of towers
-          metalness: isGlass ? 0.38 : 0.04,
+          vertexColors: true,
           envMapIntensity: isGlass ? 1.15 : 0.72,
         }),
       ),
@@ -2009,16 +2063,26 @@ export function buildCityScene(
     return acc;
   };
 
+  const crownBars: Array<{
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    colorHex: string;
+    chunkGroup: THREE.Group;
+  }> = [];
+  const beaconTips: Array<{ x: number; y: number; z: number; phase: number; chunkGroup: THREE.Group }> = [];
+
   for (let i = 0; i < regularBuildings.length; i++) {
     const b = regularBuildings[i];
     const ch = getOrCreateChunk(b.x, b.z);
     const acc = getChunkPropAcc(ch.key);
-    const matIdx = b.style === 'glassTower' ? 5 : b.paletteIndex % 5;
+    const matIdx = selectFacadeSlotForBuilding(b, i);
     const tierIdx = b.height < 85 ? 0 : b.height < 135 ? 1 : b.height < 190 ? 2 : 3;
     acc.buildingBuckets[matIdx][tierIdx].push(b);
 
-    // True HOLLOW perimeter rooftop parapet walls (4 thin outer edge walls, leaving interior roof
-    // deck 100% open & flat at exact y = b.height — zero boot clipping!)
     const curbThick = 0.62;
     const curbH = b.style === 'glassTower' ? 1.15 : 0.92;
     const curbY = b.height + curbH * 0.5;
@@ -2030,6 +2094,30 @@ export function buildCityScene(
       { x: b.x - halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
       { x: b.x + halfW, y: curbY, z: b.z, sx: curbThick, sy: curbH, sz: Math.max(1, b.depth - curbThick * 2) },
     );
+
+    if (shouldHaveRooftopCrown(b, i)) {
+      const crownColor = ROOFTOP_CROWN_PALETTE[(i * 7 + matIdx * 3) % ROOFTOP_CROWN_PALETTE.length];
+      const bandH = 1.18;
+      const bandT = 0.85;
+      const crownBandY = b.height + curbH + bandH * 0.45;
+      const cHalfW = b.width * 0.5 + 0.14;
+      const cHalfD = b.depth * 0.5 + 0.14;
+      crownBars.push(
+        { x: b.x, y: crownBandY, z: b.z - cHalfD, sx: b.width + 0.72, sy: bandH, sz: bandT, colorHex: crownColor, chunkGroup: ch.group },
+        { x: b.x, y: crownBandY, z: b.z + cHalfD, sx: b.width + 0.72, sy: bandH, sz: bandT, colorHex: crownColor, chunkGroup: ch.group },
+        { x: b.x - cHalfW, y: crownBandY, z: b.z, sx: bandT, sy: bandH, sz: b.depth + 0.72, colorHex: crownColor, chunkGroup: ch.group },
+        { x: b.x + cHalfW, y: crownBandY, z: b.z, sx: bandT, sy: bandH, sz: b.depth + 0.72, colorHex: crownColor, chunkGroup: ch.group },
+      );
+      if (b.height >= 150) {
+        beaconTips.push({
+          x: b.x + (i % 4 === 0 ? 1 : -1) * (b.width * 0.44),
+          y: b.height + curbH + bandH + 1.1,
+          z: b.z + (i % 3 === 0 ? 1 : -1) * (b.depth * 0.44),
+          phase: (i * 1.37) % (Math.PI * 2),
+          chunkGroup: ch.group,
+        });
+      }
+    }
 
     if (b.height >= 70) {
       acc.ledges.push({
@@ -2089,11 +2177,20 @@ export function buildCityScene(
 
     if (b.id !== 'shewrapara-spawn-plaza' && b.height >= 145 && i % 3 === 0) {
       const antH = 7 + (i % 4) * 3.5;
+      const antX = b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.18);
+      const antZ = b.z - (i % 2 === 0 ? 1 : -1) * (b.depth * 0.18);
       acc.antennas.push({
-        x: b.x + (i % 2 === 0 ? 1 : -1) * (b.width * 0.18),
+        x: antX,
         y: b.height,
-        z: b.z - (i % 2 === 0 ? 1 : -1) * (b.depth * 0.18),
+        z: antZ,
         h: antH,
+      });
+      beaconTips.push({
+        x: antX,
+        y: b.height + antH + 0.65,
+        z: antZ,
+        phase: ((i * 2.13) + antH * 0.4) % (Math.PI * 2),
+        chunkGroup: ch.group,
       });
       expandChunkBounds(ch, b.x - 1, b.height, b.z - 1, b.x + 1, b.height + antH + 1, b.z + 1);
     }
@@ -2294,6 +2391,7 @@ export function buildCityScene(
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
         im.computeBoundingSphere();
+        ch.shadowCasters.push(im);
         ch.group.add(im);
       }
     }
@@ -2313,6 +2411,7 @@ export function buildCityScene(
       }
       curbIm.instanceMatrix.needsUpdate = true;
       curbIm.computeBoundingSphere();
+      ch.shadowCasters.push(curbIm);
       ch.group.add(curbIm);
     }
 
@@ -2446,6 +2545,7 @@ export function buildCityScene(
       trunkMesh.computeBoundingSphere();
       canopyMesh.computeBoundingSphere();
       treeAoMesh.computeBoundingSphere();
+      ch.shadowCasters.push(trunkMesh, canopyMesh);
       contactAoMeshes.push(treeAoMesh);
       ch.group.add(trunkMesh, canopyMesh, treeAoMesh);
     }
@@ -2546,24 +2646,152 @@ export function buildCityScene(
       cullBounds,
       group: rec.group,
       buildings: rec.buildings,
+      shadowCasters: rec.shadowCasters,
     });
   });
 
+  // --- 11B. Night-Only Batched Rooftop Crowns (1 InstancedMesh) & Blinking Aviation Beacons (1 InstancedMesh) ---
+  const crownMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      fog: true,
+      toneMapped: false,
+    }),
+  );
+  const zeroScaleMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  const tmpRestoreMat = new THREE.Matrix4();
+  const crownMatrices = new Float32Array(crownBars.length * 16);
+  const crownVisState = new Uint8Array(crownBars.length);
+  let rooftopCrownMesh: THREE.InstancedMesh | null = null;
+  if (crownBars.length > 0) {
+    rooftopCrownMesh = new THREE.InstancedMesh(unitBoxGeo, crownMat, crownBars.length);
+    rooftopCrownMesh.name = 'dhaka-night-rooftop-crowns';
+    rooftopCrownMesh.castShadow = false;
+    rooftopCrownMesh.receiveShadow = false;
+    rooftopCrownMesh.frustumCulled = false;
+    rooftopCrownMesh.visible = false;
+    for (let i = 0; i < crownBars.length; i++) {
+      const cb = crownBars[i];
+      dummy.position.set(cb.x, cb.y, cb.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(cb.sx, cb.sy, cb.sz);
+      dummy.updateMatrix();
+      dummy.matrix.toArray(crownMatrices, i * 16);
+      crownVisState[i] = 1;
+      rooftopCrownMesh.setMatrixAt(i, dummy.matrix);
+      colorTmp.set(cb.colorHex);
+      colorTmp.multiplyScalar(1.38);
+      rooftopCrownMesh.setColorAt(i, colorTmp);
+    }
+    rooftopCrownMesh.instanceMatrix.needsUpdate = true;
+    if (rooftopCrownMesh.instanceColor) rooftopCrownMesh.instanceColor.needsUpdate = true;
+    rooftopCrownMesh.computeBoundingSphere();
+    group.add(rooftopCrownMesh);
+  }
+
+  const beaconGeo = trackGeo(new THREE.SphereGeometry(1.15, 8, 6));
+  const beaconMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      fog: true,
+      toneMapped: false,
+    }),
+  );
+  const beaconBaseColor = new THREE.Color(AVIATION_BEACON_HEX);
+  const beaconColorTmp = new THREE.Color();
+  const beaconPhases: number[] = [];
+  const beaconMatrices = new Float32Array(beaconTips.length * 16);
+  const beaconVisState = new Uint8Array(beaconTips.length);
+  let beaconAccumS = 0;
+  let aviationBeaconMesh: THREE.InstancedMesh | null = null;
+  if (beaconTips.length > 0) {
+    aviationBeaconMesh = new THREE.InstancedMesh(beaconGeo, beaconMat, beaconTips.length);
+    aviationBeaconMesh.name = 'dhaka-night-aviation-beacons';
+    aviationBeaconMesh.castShadow = false;
+    aviationBeaconMesh.receiveShadow = false;
+    aviationBeaconMesh.frustumCulled = false;
+    aviationBeaconMesh.visible = false;
+    for (let i = 0; i < beaconTips.length; i++) {
+      const bt = beaconTips[i];
+      dummy.position.set(bt.x, bt.y, bt.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      dummy.matrix.toArray(beaconMatrices, i * 16);
+      beaconVisState[i] = 1;
+      aviationBeaconMesh.setMatrixAt(i, dummy.matrix);
+      beaconPhases.push(bt.phase);
+      const pulse = computeAviationBeaconPulse(0, bt.phase);
+      beaconColorTmp.setRGB(
+        beaconBaseColor.r * (0.24 + pulse * 1.48),
+        beaconBaseColor.g * (0.16 + pulse * 0.92),
+        beaconBaseColor.b * (0.16 + pulse * 0.92),
+      );
+      aviationBeaconMesh.setColorAt(i, beaconColorTmp);
+    }
+    aviationBeaconMesh.instanceMatrix.needsUpdate = true;
+    if (aviationBeaconMesh.instanceColor) aviationBeaconMesh.instanceColor.needsUpdate = true;
+    aviationBeaconMesh.computeBoundingSphere();
+    group.add(aviationBeaconMesh);
+  }
+
+  // Zero-GC sync keeping batched rooftop crowns & aviation beacons strictly bound to their parent chunk's visibility
+  const syncNightAccentsWithChunks = (): void => {
+    if (rooftopCrownMesh && rooftopCrownMesh.visible) {
+      let crownDirty = false;
+      for (let i = 0; i < crownBars.length; i++) {
+        const vis = crownBars[i].chunkGroup.visible ? 1 : 0;
+        if (vis !== crownVisState[i]) {
+          crownVisState[i] = vis;
+          if (vis === 1) {
+            tmpRestoreMat.fromArray(crownMatrices, i * 16);
+            rooftopCrownMesh.setMatrixAt(i, tmpRestoreMat);
+          } else {
+            rooftopCrownMesh.setMatrixAt(i, zeroScaleMat);
+          }
+          crownDirty = true;
+        }
+      }
+      if (crownDirty) {
+        rooftopCrownMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if (aviationBeaconMesh && aviationBeaconMesh.visible) {
+      let beaconDirty = false;
+      for (let i = 0; i < beaconTips.length; i++) {
+        const vis = beaconTips[i].chunkGroup.visible ? 1 : 0;
+        if (vis !== beaconVisState[i]) {
+          beaconVisState[i] = vis;
+          if (vis === 1) {
+            tmpRestoreMat.fromArray(beaconMatrices, i * 16);
+            aviationBeaconMesh.setMatrixAt(i, tmpRestoreMat);
+          } else {
+            aviationBeaconMesh.setMatrixAt(i, zeroScaleMat);
+          }
+          beaconDirty = true;
+        }
+      }
+      if (beaconDirty) {
+        aviationBeaconMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  };
+
   // --- 12. Atmospheric Distant Horizon Silhouettes STRICTLY OUTSIDE Active Playable Boundary ---
-  // Scaled dynamically with unlockedRadiusM so fog-tinted horizon silhouettes NEVER enter the playable circle!
   const shadowGroup = new THREE.Group();
   const shadowMax = 420;
   const shadowMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x8ea4ba,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.0,
-      transparent: true,
-      opacity: 0.62,
+      color: new THREE.Color(getDistantSilhouetteColorHex('day')),
+      roughness: 0.94,
+      metalness: 0.04,
+      envMapIntensity: 0.14,
+      transparent: false,
     }),
   );
   const shadowMesh = new THREE.InstancedMesh(unitBoxGeo, shadowMat, shadowMax);
+  shadowMesh.castShadow = false;
+  shadowMesh.receiveShadow = false;
   let shIdx = 0;
   for (let i = 0; i < shadowMax; i++) {
     const angle = (i / shadowMax) * Math.PI * 2 + (rand() - 0.5) * 0.04;
@@ -2577,9 +2805,15 @@ export function buildCityScene(
     dummy.rotation.set(0, rand() * Math.PI, 0);
     dummy.scale.set(w, h, d);
     dummy.updateMatrix();
-    shadowMesh.setMatrixAt(shIdx++, dummy.matrix);
+    shadowMesh.setMatrixAt(shIdx, dummy.matrix);
+    const shade = 0.80 + rand() * 0.34;
+    colorTmp.setRGB(shade * 0.96, shade, Math.min(1.16, shade * 1.06));
+    shadowMesh.setColorAt(shIdx, colorTmp);
+    shIdx++;
   }
   shadowMesh.instanceMatrix.needsUpdate = true;
+  if (shadowMesh.instanceColor) shadowMesh.instanceColor.needsUpdate = true;
+  shadowMesh.computeBoundingSphere();
   shadowGroup.add(shadowMesh);
   group.add(shadowGroup);
 
@@ -2671,18 +2905,36 @@ export function buildCityScene(
   const setVolumetricMood = (mode: SkyEnvironmentMode): void => {
     currentMetroVolumetricMode = mode;
     syncMetroVolumetricBeams();
+    const showNightAccents = isNightSkylineAccentVisible(mode);
+    if (rooftopCrownMesh) rooftopCrownMesh.visible = showNightAccents;
+    if (aviationBeaconMesh) aviationBeaconMesh.visible = showNightAccents;
+    if (showNightAccents) syncNightAccentsWithChunks();
+    if (mode === 'battleworld') {
+      for (let i = 0; i < facadeMaterials.length; i++) {
+        facadeMaterials[i].emissiveIntensity = 0.0;
+      }
+    }
   };
 
   const applyLightingMood = (preset: SkyPreset): void => {
     for (let i = 0; i < facadeMaterials.length; i++) {
-      facadeMaterials[i].emissiveIntensity = preset.windowGlow * (i === 5 ? 0.92 : 1.08);
+      facadeMaterials[i].emissiveIntensity = computeFacadeEmissiveIntensity(i, preset.id);
     }
-    trainWinMat.emissiveIntensity = preset.isNight ? 1.25 : preset.id === 'sunset' ? 0.72 : 0.2;
-    stationGlassMat.emissiveIntensity = preset.isNight ? 0.92 : preset.id === 'sunset' ? 0.48 : 0.14;
-    bulbMat.color.setHex(preset.isNight ? 0xffe28a : preset.id === 'sunset' ? 0xffd280 : 0xdde3ea);
+    const showNightAccents = isNightSkylineAccentVisible(preset.id);
+    if (rooftopCrownMesh) {
+      rooftopCrownMesh.visible = showNightAccents;
+      crownMat.color.setScalar(preset.id === 'sunset' ? 0.68 : 1.0);
+    }
+    if (aviationBeaconMesh) {
+      aviationBeaconMesh.visible = showNightAccents;
+    }
+    if (showNightAccents) syncNightAccentsWithChunks();
+    trainWinMat.emissiveIntensity = preset.isNight ? 1.25 : preset.id === 'sunset' ? 0.62 : 0.0;
+    stationGlassMat.emissiveIntensity = preset.isNight ? 0.92 : preset.id === 'sunset' ? 0.44 : 0.0;
+    bulbMat.color.setHex(preset.isNight ? 0xffe28a : preset.id === 'sunset' ? 0xffd280 : 0xc4ccd4);
     cloudMat.color.setHex(preset.isNight ? 0x1e2c4d : preset.id === 'sunset' ? 0xffcfb3 : 0xffffff);
     cloudMat.opacity = preset.isNight ? 0.25 : 0.88;
-    shadowMat.color.set(preset.fogColor);
+    shadowMat.color.set(getDistantSilhouetteColorHex(preset.id));
     setVolumetricMood(preset.id);
   };
 
@@ -2695,6 +2947,18 @@ export function buildCityScene(
         const tex = cityTextures[i];
         if (tex.anisotropy !== targetAniso) {
           tex.anisotropy = targetAniso;
+          tex.needsUpdate = true;
+        }
+      }
+    }
+
+    const targetFacadeAniso = getFacadeAnisotropy(cfg.quality, maxAnisotropy);
+    if (targetFacadeAniso !== currentFacadeAnisotropy) {
+      currentFacadeAnisotropy = targetFacadeAniso;
+      for (let i = 0; i < facadeTextures.length; i++) {
+        const tex = facadeTextures[i];
+        if (tex.anisotropy !== targetFacadeAniso) {
+          tex.anisotropy = targetFacadeAniso;
           tex.needsUpdate = true;
         }
       }
@@ -2716,8 +2980,10 @@ export function buildCityScene(
         const ref = facadePbrRefs[i];
         mat.normalMap = cfg.enablePBRMaps ? ref.normalMap : null;
         mat.roughnessMap = cfg.enablePBRMaps ? ref.roughnessMap : null;
+        mat.metalnessMap = cfg.enablePBRMaps ? ref.metalnessMap : null;
         mat.aoMap = cfg.enablePBRMaps ? ref.aoMap : null;
-        mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.30 : 0.86;
+        mat.roughness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.24 : 0.86;
+        mat.metalness = cfg.enablePBRMaps ? 1.0 : ref.isGlass ? 0.44 : 0.06;
         mat.needsUpdate = true;
       }
     }

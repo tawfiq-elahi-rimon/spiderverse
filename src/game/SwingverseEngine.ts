@@ -15,12 +15,12 @@ import {
 import { ChunkStreamer, type StreamingStats } from './chunkStreaming';
 import { buildCheckpointBeacons, buildCityScene, type CityVisuals } from './cityBuilder';
 import {
-  computeHorizonFogRange,
   getGraphicsConfig,
   loadGraphicsQuality,
   saveGraphicsQuality,
   type GraphicsQualityConfig,
 } from './graphicsConfig';
+import { computeAtmosphericFogRange } from './skylineLighting';
 import {
   CombatVisualSystem,
   createCombatSimState,
@@ -303,12 +303,13 @@ export class SwingverseEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = this._bgColor;
+    this.scene.fog = new THREE.Fog('#7892ad', 320, 1500);
 
     // Procedural HDRI Atmospheric Sky Dome + Pre-Baked Cached PMREM Environment Cubemaps (Day/Sunset/Night/Battleworld)
     this.skyEnv = createSkyEnvironmentSystem(this.renderer, this.skyPresetId, this.graphicsConfig);
     this.scene.add(this.skyEnv.dome);
 
-    this.camera = new THREE.PerspectiveCamera(FOV_BASE, width / height, 0.4, 3000);
+    this.camera = new THREE.PerspectiveCamera(FOV_BASE, width / height, 0.4, 2300);
 
     const supportsHalfFloat =
       this.renderer.capabilities.isWebGL2 &&
@@ -914,7 +915,7 @@ export class SwingverseEngine {
     this.renderer.toneMappingExposure = getFilmicExposureForMood(activeMood);
     this.postProcessing.setMood(activeMood);
 
-    const { cameraFar } = computeHorizonFogRange(cfg.chunkDrawRadius);
+    const { cameraFar } = computeAtmosphericFogRange(quality, activeMood);
     this.camera.far = cameraFar;
     this.camera.updateProjectionMatrix();
 
@@ -965,18 +966,36 @@ export class SwingverseEngine {
       this.player.pos.z,
       this.graphicsConfig.chunkDrawRadius,
       bwActive ? this.combat.battleworldColliders : undefined,
+      this.activeShadowConfig.shadowsActive,
     );
   }
 
   private applyHorizonFog(): void {
-    const { near, far } = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+    const activeMood = this.atmosphereMode === 'battleworld' ? 'battleworld' : this.skyPresetId;
+    const { near, far, cameraFar } = computeAtmosphericFogRange(this.graphicsQuality, activeMood);
+    if (Math.abs(this.camera.far - cameraFar) > 1) {
+      this.camera.far = cameraFar;
+      this.camera.updateProjectionMatrix();
+      this.skyEnv.applyGraphicsConfig(this.graphicsConfig, cameraFar, this.scene);
+    }
+
+    let fog = this.scene.fog instanceof THREE.Fog ? this.scene.fog : null;
+    if (!fog) {
+      fog = new THREE.Fog('#7892ad', near, far);
+      this.scene.fog = fog;
+    }
+
     if (this.atmosphereMode === 'illusion') {
       this._bgColor.setHex(0x0b4f3a);
-      this.scene.fog = new THREE.Fog(0x0b4f3a, 18, Math.min(220, Math.round(far * 0.45)));
+      fog.color.setHex(0x0b4f3a);
+      fog.near = 18;
+      fog.far = Math.min(220, Math.round(far * 0.45));
     } else {
       const fogHex = this.skyEnv.getFogColorHex();
       this._bgColor.set(fogHex);
-      this.scene.fog = new THREE.Fog(fogHex, near, far);
+      fog.color.set(fogHex);
+      fog.near = near;
+      fog.far = far;
     }
   }
 
@@ -1144,7 +1163,7 @@ export class SwingverseEngine {
     this.traffic.setLightingMood(skyId);
     this.aviation.setVolumetricMood(skyId);
     this.sunbeams.applyMood(skyId);
-    const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+    const fogRange = computeAtmosphericFogRange(this.graphicsQuality, skyId);
     this.planarWater.applySkyMode(
       skyId,
       this._sunDir,
@@ -1192,7 +1211,7 @@ export class SwingverseEngine {
       this.traffic.setLightingMood('battleworld');
       this.aviation.setVolumetricMood('battleworld');
       this.sunbeams.applyMood('battleworld');
-      const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
+      const fogRange = computeAtmosphericFogRange(this.graphicsQuality, 'battleworld');
       this.planarWater.applySkyMode(
         'battleworld',
         this._sunDir,

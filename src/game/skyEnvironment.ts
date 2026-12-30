@@ -121,10 +121,10 @@ export function getSkyDomeConfig(mode: SkyEnvironmentMode): SkyDomeConfig {
   if (mode === 'night') {
     return {
       mode: 'night',
-      zenith: '#060a18',
-      midSky: '#101a38',
-      horizon: '#243052',
-      groundBounce: '#181524',
+      zenith: '#040814',
+      midSky: '#0b1730',
+      horizon: '#16243e',
+      groundBounce: '#0e1424',
       fogColor: preset.fogColor,
       sunCore: '#eef5ff',
       sunHalo: '#6d93db',
@@ -132,24 +132,24 @@ export function getSkyDomeConfig(mode: SkyEnvironmentMode): SkyDomeConfig {
       sunCoreSize: 0.9990,
       sunCoreIntensity: 2.2,
       miePower: 18.0,
-      mieIntensity: 0.34,
-      horizonGlowIntensity: 0.18,
-      cloudBaseColor: '#131d36',
-      cloudLitColor: '#3d5485',
-      cloudCoverage: 0.28,
+      mieIntensity: 0.30,
+      horizonGlowIntensity: 0.16,
+      cloudBaseColor: '#0e172c',
+      cloudLitColor: '#324873',
+      cloudCoverage: 0.26,
       cloudSpeed: 0.005,
-      starIntensity: 0.95,
-      urbanGlowColor: '#b5744a',
-      urbanGlowIntensity: 0.22,
+      starIntensity: 0.90,
+      urbanGlowColor: '#b87a4e',
+      urbanGlowIntensity: 0.24,
     };
   }
 
-  // Vibrant Dhaka Afternoon ('day')
+  // Grounded Dhaka Afternoon ('day') — atmospheric slate-blue horizon prevents distant whiteout
   return {
     mode: 'day',
     zenith: '#1b6cc4',
     midSky: '#5ca9e8',
-    horizon: '#d8eefb',
+    horizon: '#9cb8d1',
     groundBounce: '#686258',
     fogColor: preset.fogColor,
     sunCore: '#fffef5',
@@ -158,15 +158,15 @@ export function getSkyDomeConfig(mode: SkyEnvironmentMode): SkyDomeConfig {
     sunCoreSize: 0.9986,
     sunCoreIntensity: 3.8,
     miePower: 11.0,
-    mieIntensity: 0.45,
-    horizonGlowIntensity: 0.32,
-    cloudBaseColor: '#dbe8f4',
+    mieIntensity: 0.42,
+    horizonGlowIntensity: 0.26,
+    cloudBaseColor: '#d0dfee',
     cloudLitColor: '#ffffff',
     cloudCoverage: 0.44,
     cloudSpeed: 0.009,
     starIntensity: 0.0,
-    urbanGlowColor: '#f5e7cf',
-    urbanGlowIntensity: 0.08,
+    urbanGlowColor: '#c9d7e6',
+    urbanGlowIntensity: 0.05,
   };
 }
 
@@ -278,17 +278,37 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float aboveHorizonFade = smoothstep(-0.04, 0.02, y);
     sky += uSunColor * (disc * uSunCoreIntensity + corona) * aboveHorizonFade;
 
-    // 4. Crisp procedural starfield in upper sky during Night mode
-    if (uStarIntensity > 0.01 && y > 0.05) {
-      vec2 starUv = dir.xz / (dir.y + 0.38);
-      vec2 cell = floor(starUv * 78.0);
-      vec2 fracP = fract(starUv * 78.0) - 0.5;
-      float rnd = hash21(cell);
-      if (rnd > 0.980) {
-        float dist = length(fracP);
-        float twinkle = 0.75 + 0.25 * sin(uTime * 2.4 + rnd * 120.0);
-        float star = smoothstep(0.28, 0.03, dist) * twinkle * smoothstep(0.06, 0.24, y);
-        sky += vec3(0.88, 0.94, 1.0) * star * uStarIntensity * 1.65;
+    // 4. Natural, sparse, multi-size & multi-opacity starfield fading smoothly above urban horizon haze
+    if (uStarIntensity > 0.01 && y > 0.09) {
+      float horizonFade = smoothstep(0.10, 0.38, y);
+      vec2 starUv = dir.xz / (dir.y + 0.42);
+
+      // Layer A: Fine subtle background stars (varying size, opacity & warm/cool tint)
+      vec2 gridA = starUv * 104.0;
+      vec2 cellA = floor(gridA);
+      float rndA = hash21(cellA);
+      if (rndA > 0.9915) {
+        vec2 jitterA = vec2(hash21(cellA + 13.7), hash21(cellA + 41.3)) - 0.5;
+        float distA = length(fract(gridA) - 0.5 - jitterA * 0.55);
+        float radiusA = mix(0.08, 0.15, hash21(cellA + 7.1));
+        float opacityA = mix(0.28, 0.68, hash21(cellA + 29.4));
+        float twinkleA = 0.84 + 0.16 * sin(uTime * 1.9 + rndA * 95.0);
+        float starA = smoothstep(radiusA, 0.015, distA) * opacityA * twinkleA * horizonFade;
+        vec3 tintA = mix(vec3(0.80, 0.89, 1.0), vec3(1.0, 0.94, 0.86), hash21(cellA + 63.2));
+        sky += tintA * starA * uStarIntensity * 1.05;
+      }
+
+      // Layer B: Rare slightly crisper upper-sky anchor stars
+      vec2 gridB = starUv * 58.0 + vec2(19.4, 7.2);
+      vec2 cellB = floor(gridB);
+      float rndB = hash21(cellB + 111.7);
+      if (rndB > 0.9958) {
+        vec2 jitterB = vec2(hash21(cellB + 5.9), hash21(cellB + 83.1)) - 0.5;
+        float distB = length(fract(gridB) - 0.5 - jitterB * 0.55);
+        float radiusB = mix(0.11, 0.18, hash21(cellB + 17.8));
+        float twinkleB = 0.80 + 0.20 * sin(uTime * 2.3 + rndB * 140.0);
+        float starB = smoothstep(radiusB, 0.018, distB) * twinkleB * smoothstep(0.15, 0.44, y);
+        sky += vec3(0.88, 0.94, 1.0) * starB * uStarIntensity * 1.25;
       }
     }
 

@@ -14,6 +14,9 @@ export const COLLISION_ACTIVE_RADIUS_M = 240;
 /** 15% bounding-box expansion margin prevents edge flicker during rapid 360° camera turns. */
 export const FRUSTUM_MARGIN_RATIO = 0.15;
 
+/** Maximum horizontal distance from player where static chunk skyscrapers cast/receive dynamic sun shadows. */
+export const SHADOW_CAST_MAX_RADIUS_M = 260;
+
 export interface SpatialChunk {
   key: string;
   gx: number;
@@ -28,6 +31,10 @@ export interface SpatialChunk {
   group: THREE.Group;
   /** Solid buildings/stations belonging to this sector for fast localized collision & anchor lookup. */
   buildings: BuildingBox[];
+  /** Optional list of shadow-casting chunk meshes toggled dynamically beyond 260m for 60 FPS. */
+  shadowCasters?: THREE.Object3D[];
+  /** Internal cached flag tracking whether shadows are currently enabled on this chunk. */
+  _shadowActive?: boolean;
 }
 
 export interface StreamingStats {
@@ -36,6 +43,7 @@ export interface StreamingStats {
   culledByDistance: number;
   culledBehindCamera: number;
   keptInSafetyBubble: number;
+  shadowActiveChunks: number;
   activeColliderCount: number;
   drawRadiusM: number;
 }
@@ -122,18 +130,21 @@ export class ChunkStreamer {
       culledByDistance: 0,
       culledBehindCamera: 0,
       keptInSafetyBubble: 0,
+      shadowActiveChunks: 0,
       activeColliderCount: 0,
       drawRadiusM: 1150,
     };
   }
 
   /**
-   * Performs the zero-allocation per-frame visibility & localized collider pass:
+   * Performs the zero-allocation per-frame visibility, localized collider & 260m shadow culling pass:
    * 1. Extracts the active camera frustum into pre-allocated matrices.
    * 2. Hides chunks strictly outside `drawRadiusM`.
    * 3. For chunks inside `drawRadiusM`, hides any chunk outside the camera frustum
    *    UNLESS it touches the mandatory 95m player safety bubble.
-   * 4. Populates `this.activeColliders` in-place with all buildings from chunks
+   * 4. Disables castShadow/receiveShadow on distant skyline chunks beyond SHADOW_CAST_MAX_RADIUS_M (260m)
+   *    so the shadow map renders ONLY nearby skyscrapers, ground, player, villains & aircraft.
+   * 5. Populates `this.activeColliders` in-place with all buildings from chunks
    *    touching `COLLISION_ACTIVE_RADIUS_M` (240m, strictly >= 95m) regardless of
    *    camera orientation, plus any optional `extraColliders` (e.g. Battleworld islands).
    */
@@ -143,6 +154,7 @@ export class ChunkStreamer {
     playerZ: number,
     drawRadiusM: number,
     extraColliders?: readonly BuildingBox[],
+    shadowsEnabled = true,
   ): StreamingStats {
     camera.updateMatrixWorld();
     this.projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -151,11 +163,13 @@ export class ChunkStreamer {
     const drawRadiusSq = drawRadiusM * drawRadiusM;
     const safetyRadiusSq = PLAYER_SAFETY_BUBBLE_M * PLAYER_SAFETY_BUBBLE_M;
     const colliderRadiusSq = COLLISION_ACTIVE_RADIUS_M * COLLISION_ACTIVE_RADIUS_M;
+    const shadowRadiusSq = SHADOW_CAST_MAX_RADIUS_M * SHADOW_CAST_MAX_RADIUS_M;
 
     let visibleChunks = 0;
     let culledByDistance = 0;
     let culledBehindCamera = 0;
     let keptInSafetyBubble = 0;
+    let shadowActiveChunks = 0;
 
     // Reset active collider array length in-place (zero GC)
     this.activeColliders.length = 0;
@@ -170,6 +184,19 @@ export class ChunkStreamer {
         const bList = chunk.buildings;
         for (let b = 0; b < bList.length; b++) {
           this.activeColliders.push(bList[b]);
+        }
+      }
+
+      // Distance-based dynamic shadow culling (> 260m from player disables castShadow/receiveShadow)
+      const wantShadow = shadowsEnabled && distSqToBounds <= shadowRadiusSq;
+      if (wantShadow) shadowActiveChunks++;
+      const casters = chunk.shadowCasters;
+      if (casters && casters.length > 0 && chunk._shadowActive !== wantShadow) {
+        chunk._shadowActive = wantShadow;
+        for (let s = 0; s < casters.length; s++) {
+          const obj = casters[s];
+          obj.castShadow = wantShadow;
+          obj.receiveShadow = wantShadow;
         }
       }
 
@@ -209,6 +236,7 @@ export class ChunkStreamer {
     this.stats.culledByDistance = culledByDistance;
     this.stats.culledBehindCamera = culledBehindCamera;
     this.stats.keptInSafetyBubble = keptInSafetyBubble;
+    this.stats.shadowActiveChunks = shadowActiveChunks;
     this.stats.activeColliderCount = this.activeColliders.length;
     this.stats.drawRadiusM = drawRadiusM;
 

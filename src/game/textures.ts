@@ -1,79 +1,29 @@
 import * as THREE from 'three';
 import type { SkyPreset } from './courses';
 import { canvasHeightDataToNormalTexture, tileableFbm2D } from './pbrTextures';
+import { FACADE_ARCHETYPE_SPECS, type FacadeArchetypeId } from './skylineLighting';
 
 export interface DhakaPalette {
   name: string;
+  archetype: FacadeArchetypeId;
   baseHex: string;
   upperHex: string;
   balconyHex: string;
-  windowWarmHex: string;
-  windowCoolHex: string;
-  windowDarkHex: string;
+  windowPrimaryHex: string;
+  windowSecondaryHex: string;
+  windowReflectHex: string;
 }
 
-export const DHAKA_PALETTES: DhakaPalette[] = [
-  // 0: Warm Off-White & Weathered Limestone Plaster
-  {
-    name: 'Warm Off-White',
-    baseHex: '#d8d2c6',
-    upperHex: '#e2dcd2',
-    balconyHex: '#9c9489',
-    windowWarmHex: '#f5cc86',
-    windowCoolHex: '#8da6bd',
-    windowDarkHex: '#252a33',
-  },
-  // 1: Weathered Dhaka Cream & Sandstone Concrete
-  {
-    name: 'Weathered Cream',
-    baseHex: '#cfc0a8',
-    upperHex: '#dbd0bc',
-    balconyHex: '#8f7f6a',
-    windowWarmHex: '#f2c87e',
-    windowCoolHex: '#8ea3b5',
-    windowDarkHex: '#28262e',
-  },
-  // 2: Muted Terracotta & Dhaka Brick
-  {
-    name: 'Muted Terracotta',
-    baseHex: '#ab6a59',
-    upperHex: '#bc7d6b',
-    balconyHex: '#764538',
-    windowWarmHex: '#f5cb88',
-    windowCoolHex: '#8fa0b8',
-    windowDarkHex: '#291f24',
-  },
-  // 3: Dusty Slate Blue Concrete Apartment
-  {
-    name: 'Dusty Slate Blue',
-    baseHex: '#8fa3b0',
-    upperHex: '#a3b5c1',
-    balconyHex: '#5c6f7c',
-    windowWarmHex: '#f5cd88',
-    windowCoolHex: '#a2bdd1',
-    windowDarkHex: '#202935',
-  },
-  // 4: Soft Beige / Warm Taupe Residential
-  {
-    name: 'Soft Beige',
-    baseHex: '#c2b5a2',
-    upperHex: '#cfc3b2',
-    balconyHex: '#847868',
-    windowWarmHex: '#f3cb84',
-    windowCoolHex: '#93a7b8',
-    windowDarkHex: '#26242a',
-  },
-  // 5: Commercial Glass Curtain-Wall Tower (Begum Rokeya Sarani modern bank/plaza)
-  {
-    name: 'Commercial Glass',
-    baseHex: '#2c4152',
-    upperHex: '#3b566b',
-    balconyHex: '#1f303e',
-    windowWarmHex: '#f0be73',
-    windowCoolHex: '#6c97b5',
-    windowDarkHex: '#172533',
-  },
-];
+export const DHAKA_PALETTES: DhakaPalette[] = FACADE_ARCHETYPE_SPECS.map((spec) => ({
+  name: spec.label,
+  archetype: spec.archetype,
+  baseHex: spec.wallBaseHex,
+  upperHex: spec.wallUpperHex,
+  balconyHex: spec.balconyHex,
+  windowPrimaryHex: spec.dayGlassPrimaryHex,
+  windowSecondaryHex: spec.dayGlassSecondaryHex,
+  windowReflectHex: spec.dayGlassReflectHex,
+}));
 
 function seeded(seed: number): () => number {
   let s = seed >>> 0;
@@ -83,11 +33,20 @@ function seeded(seed: number): () => number {
   };
 }
 
+function grayHex(v01: number): string {
+  const b = Math.max(0, Math.min(255, Math.round(v01 * 255)));
+  const h = b.toString(16).padStart(2, '0');
+  return `#${h}${h}${h}`;
+}
+
 /**
- * Generates an authentic, seamlessly tileable Dhaka residential/commercial facade texture set:
- * - Matte weathered plaster/concrete (roughness ~0.82-0.91) + subtly reflective recessed glass (~0.28-0.38)
- * - Recessed window reveal shadows, mullions, chajja sunshades, concrete floor slabs, pilasters & Dhaka balconies
- * - Seamless vertical wrap so 60-72 story skyscrapers tile cleanly without stretching or dark seam bands
+ * Generates an authentic, seamlessly tileable Dhaka building facade texture set
+ * with strict Day/Night lighting separation:
+ * - Daytime `map` contains ZERO yellow/orange lit windows — only realistic dark architectural glass
+ *   (#1c2735, #213340, #2e2c2a, #24364a) with recessed shadows, interior blinds, mullions & balconies.
+ * - Nighttime `emissiveMap` encodes 5 distinct metropolitan Dhaka illumination archetypes
+ *   (Corporate Cool Office, Mixed Commercial, Tech LED Accent, Residential Cozy Warmth, Dark Silhouette).
+ * - Paired `roughnessMap` (glass 0.16-0.28 vs concrete 0.82-0.92) & `metalnessMap` (glass 0.35-0.60 vs concrete 0.05).
  */
 export function createFacadeTextureSet(
   paletteIndex: number,
@@ -98,11 +57,14 @@ export function createFacadeTextureSet(
   normalMap: THREE.DataTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
   aoMap: THREE.CanvasTexture;
 } {
-  const isGlass = paletteIndex === 5;
-  const p = DHAKA_PALETTES[paletteIndex % DHAKA_PALETTES.length];
-  const rand = seeded(307 + paletteIndex * 6131);
+  const slot = ((paletteIndex % FACADE_ARCHETYPE_SPECS.length) + FACADE_ARCHETYPE_SPECS.length) % FACADE_ARCHETYPE_SPECS.length;
+  const spec = FACADE_ARCHETYPE_SPECS[slot];
+  const isGlass = spec.isGlassCurtainWall;
+  const rand = seeded(409 + slot * 7919);
+  const safeAniso = Math.max(1, Math.min(4, Math.floor(maxAnisotropy || 1)));
 
   const w = 256;
   const h = 512;
@@ -127,52 +89,63 @@ export function createFacadeTextureSet(
   roughCanvas.height = h;
   const rctx = roughCanvas.getContext('2d')!;
 
+  const metalCanvas = document.createElement('canvas');
+  metalCanvas.width = w;
+  metalCanvas.height = h;
+  const mctx = metalCanvas.getContext('2d')!;
+
   const aoCanvas = document.createElement('canvas');
   aoCanvas.width = w;
   aoCanvas.height = h;
   const actx = aoCanvas.getContext('2d')!;
 
-  // Seamless vertical base tone (identical top & bottom so tall skyscrapers have zero repeat seams)
+  // Seamless vertical base tone (identical top & bottom so tall skyscrapers tile without horizontal seams)
   const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-  baseGrad.addColorStop(0, p.baseHex);
-  baseGrad.addColorStop(0.5, p.upperHex);
-  baseGrad.addColorStop(1, p.baseHex);
+  baseGrad.addColorStop(0, spec.wallBaseHex);
+  baseGrad.addColorStop(0.5, spec.wallUpperHex);
+  baseGrad.addColorStop(1, spec.wallBaseHex);
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, w, h);
 
+  // Pure black emissive baseline (zero glow anywhere unless painted by night archetype)
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, w, h);
 
   bctx.fillStyle = '#969696';
   bctx.fillRect(0, 0, w, h);
 
-  // Base roughness: matte concrete/plaster (~0.88 -> rgb 224), glass-tower spandrel frame (~0.78 -> rgb 199)
-  rctx.fillStyle = isGlass ? '#c7c7c7' : '#e0e0e0';
+  // Base wall roughness: concrete/plaster 0.85-0.90, curtain-wall spandrel frame 0.82
+  const [cRoughMin, cRoughMax] = spec.concreteRoughnessRange;
+  rctx.fillStyle = grayHex((cRoughMin + cRoughMax) * 0.5);
   rctx.fillRect(0, 0, w, h);
+
+  // Base wall metalness: matte concrete 0.05 (spandrel frame 0.14)
+  mctx.fillStyle = grayHex(isGlass ? 0.16 : spec.concreteMetalness);
+  mctx.fillRect(0, 0, w, h);
 
   // Base AO: clean unoccluded white
   actx.fillStyle = '#ffffff';
   actx.fillRect(0, 0, w, h);
 
-  // Subtle multi-octave FBM concrete/plaster grain & monsoon weathering (wrapped cleanly)
+  // Subtle multi-octave FBM concrete/plaster grain & monsoon weathering (wrapped seamlessly)
   if (!isGlass) {
     const wallImg = ctx.getImageData(0, 0, w, h);
     const bumpImg = bctx.getImageData(0, 0, w, h);
     const wd = wallImg.data;
     const bd = bumpImg.data;
-    const seedBase = 3100 + paletteIndex * 419;
+    const seedBase = 3100 + slot * 419;
     for (let y = 0; y < h; y++) {
       const v = y / h;
       for (let x = 0; x < w; x++) {
         const u = x / w;
         const grain = tileableFbm2D(u, v, 16, 32, 3, seedBase, 0.55) - 0.5;
         const stain = tileableFbm2D(u, v, 4, 8, 3, seedBase + 131, 0.5) - 0.5;
-        const delta = grain * 18 + stain * 16;
+        const delta = grain * 16 + stain * 14;
         const idx = (y * w + x) * 4;
         wd[idx] = Math.max(0, Math.min(255, Math.round(wd[idx] + delta)));
         wd[idx + 1] = Math.max(0, Math.min(255, Math.round(wd[idx + 1] + delta * 0.98)));
-        wd[idx + 2] = Math.max(0, Math.min(255, Math.round(wd[idx + 2] + delta * 0.94)));
-        const bVal = Math.max(0, Math.min(255, Math.round(bd[idx] + grain * 34)));
+        wd[idx + 2] = Math.max(0, Math.min(255, Math.round(wd[idx + 2] + delta * 0.95)));
+        const bVal = Math.max(0, Math.min(255, Math.round(bd[idx] + grain * 32)));
         bd[idx] = bVal;
         bd[idx + 1] = bVal;
         bd[idx + 2] = bVal;
@@ -181,15 +154,14 @@ export function createFacadeTextureSet(
     ctx.putImageData(wallImg, 0, 0);
     bctx.putImageData(bumpImg, 0, 0);
 
-    for (let i = 0; i < 45; i++) {
+    for (let i = 0; i < 42; i++) {
       const rx = rand() * w;
       const ry = rand() * h;
       const rw = 6 + rand() * 22;
-      const rh = 10 + rand() * 36;
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(42, 36, 32, 0.045)' : 'rgba(250, 245, 236, 0.045)';
+      const rh = 10 + rand() * 34;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(32, 36, 42, 0.045)' : 'rgba(244, 240, 232, 0.04)';
       ctx.fillRect(rx, ry, rw, rh);
-      // Matte weathered plaster roughness variation (0.83 - 0.94 -> #d4 - #f0)
-      rctx.fillStyle = rand() > 0.5 ? '#d4d4d4' : '#efefef';
+      rctx.fillStyle = grayHex(cRoughMin + rand() * (cRoughMax - cRoughMin));
       rctx.fillRect(rx, ry, rw, rh);
     }
   }
@@ -198,40 +170,44 @@ export function createFacadeTextureSet(
   const rows = 16;
   const cellW = w / cols;
   const cellH = h / rows;
+  const [gRoughMin, gRoughMax] = spec.glassRoughnessRange;
+  const [gMetalMin, gMetalMax] = spec.glassMetalnessRange;
 
-  // Subtle vertical structural concrete pilasters between bays + corner crevice AO
+  // Vertical structural concrete pilasters / curtain-wall mullions + subtle crevice AO
   for (let c = 0; c <= cols; c++) {
     const px = c * cellW;
-    ctx.fillStyle = isGlass ? 'rgba(18, 28, 38, 0.62)' : 'rgba(48, 42, 38, 0.14)';
+    ctx.fillStyle = isGlass ? 'rgba(16, 24, 34, 0.72)' : 'rgba(42, 38, 36, 0.16)';
     ctx.fillRect(px - 1.5, 0, 3, h);
     if (!isGlass) {
-      ctx.fillStyle = 'rgba(255, 250, 244, 0.12)';
+      ctx.fillStyle = 'rgba(250, 246, 240, 0.11)';
       ctx.fillRect(px + 1.5, 0, 1.5, h);
     }
     bctx.fillStyle = '#c8c8c8';
     bctx.fillRect(px - 1.5, 0, 3, h);
-    rctx.fillStyle = isGlass ? '#9e9e9e' : '#e6e6e6';
+    rctx.fillStyle = grayHex(isGlass ? 0.42 : cRoughMax);
     rctx.fillRect(px - 1.5, 0, 3, h);
+    mctx.fillStyle = grayHex(isGlass ? 0.36 : spec.concreteMetalness);
+    mctx.fillRect(px - 1.5, 0, 3, h);
 
-    // Subtle pilaster vertical corner AO seam
     actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.16)' : 'rgba(0, 0, 0, 0.14)';
     actx.fillRect(px - 2.5, 0, 1.4, h);
     actx.fillRect(px + 1.5, 0, 1.4, h);
   }
 
-  // Floor concrete slab bands + subtle drop shadow underneath each slab + crevice AO
+  // Floor concrete slab / aluminum spandrel bands + underside crevice AO
   for (let r = 0; r < rows; r++) {
     const y = r * cellH;
-    ctx.fillStyle = isGlass ? 'rgba(20, 32, 44, 0.78)' : 'rgba(246, 240, 232, 0.22)';
+    ctx.fillStyle = isGlass ? 'rgba(18, 28, 40, 0.82)' : 'rgba(244, 238, 230, 0.20)';
     ctx.fillRect(0, y, w, 2.5);
-    ctx.fillStyle = isGlass ? 'rgba(12, 20, 30, 0.65)' : 'rgba(38, 32, 28, 0.24)';
+    ctx.fillStyle = isGlass ? 'rgba(11, 18, 28, 0.68)' : 'rgba(34, 30, 28, 0.26)';
     ctx.fillRect(0, y + 2.5, w, 2);
     bctx.fillStyle = '#e2e2e2';
     bctx.fillRect(0, y, w, 3.5);
-    rctx.fillStyle = isGlass ? '#b8b8b8' : '#e8e8e8';
+    rctx.fillStyle = grayHex(isGlass ? 0.56 : cRoughMax);
     rctx.fillRect(0, y, w, 4);
+    mctx.fillStyle = grayHex(isGlass ? 0.28 : spec.concreteMetalness);
+    mctx.fillRect(0, y, w, 4);
 
-    // Architectural underside slab crevice AO (fades downward 5px below slab band)
     const slabAo = actx.createLinearGradient(0, y + 2, 0, y + 7.5);
     slabAo.addColorStop(0, isGlass ? 'rgba(0, 0, 0, 0.26)' : 'rgba(0, 0, 0, 0.30)');
     slabAo.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -239,46 +215,169 @@ export function createFacadeTextureSet(
     actx.fillRect(0, y + 2, w, 5.5);
   }
 
-  // Windows & Dhaka Balconies: smooth glossy glass (0.10-0.18) vs matte concrete (0.82-0.94) + recess AO
+  // Pre-roll per-floor occupancy states so office towers show natural horizontal floor bands
+  const floorState: Array<'off' | 'office-cool' | 'office-mixed' | 'partial' | 'lobby'> = [];
   for (let r = 0; r < rows; r++) {
-    const floorLitBias = 0.22 + ((r % 7) / 7) * 0.16;
+    const fr = rand();
+    if (spec.archetype === 'corporate-office') {
+      if (r === rows - 1 || fr < 0.36) floorState.push('office-cool');
+      else if (fr < 0.52) floorState.push('partial');
+      else floorState.push('off');
+    } else if (spec.archetype === 'mixed-commercial') {
+      if (fr < 0.22) floorState.push('office-mixed');
+      else if (fr < 0.72) floorState.push('partial');
+      else floorState.push('off');
+    } else if (spec.archetype === 'tech-accent') {
+      if (r === rows - 1 || fr < 0.24) floorState.push('office-cool');
+      else if (fr < 0.56) floorState.push('partial');
+      else floorState.push('off');
+    } else if (spec.archetype === 'residential-warm') {
+      floorState.push(fr < 0.78 ? 'partial' : 'off');
+    } else {
+      if (r === rows - 1) floorState.push('lobby');
+      else if (fr < 0.22) floorState.push('partial');
+      else floorState.push('off');
+    }
+  }
+
+  const pickNightWindowColor = (r: number, c: number): string | null => {
+    const state = floorState[r];
+    const roll = rand();
+
+    if (spec.archetype === 'corporate-office') {
+      if (state === 'off') return null;
+      if (state === 'office-cool') {
+        if (roll < 0.14) return null;
+        if (roll < 0.62) return '#eaf4ff';
+        if (roll < 0.88) return '#9ad8ff';
+        return '#d7e9fa';
+      }
+      if (roll < 0.68) return null;
+      return roll < 0.86 ? '#eaf4ff' : '#9ad8ff';
+    }
+
+    if (spec.archetype === 'mixed-commercial') {
+      if (state === 'off') return null;
+      const litChance = state === 'office-mixed' ? 0.66 : 0.36;
+      if (roll > litChance) return null;
+      const tone = rand();
+      if (tone < 0.30) return '#ffbe6b';
+      if (tone < 0.58) return '#fff3de';
+      if (tone < 0.84) return '#c4e8ff';
+      return '#6ec6ff';
+    }
+
+    if (spec.archetype === 'tech-accent') {
+      if (state === 'off') return null;
+      const litChance = state === 'office-cool' ? 0.56 : 0.24;
+      if (roll > litChance) return null;
+      const tone = rand();
+      if (slot === 2) {
+        if (tone < 0.44) return '#eaf4ff';
+        if (tone < 0.72) return '#9ad8ff';
+        if (tone < 0.90) return '#fff3de';
+        return '#6ec6ff';
+      }
+      if (tone < 0.38) return '#fff3de';
+      if (tone < 0.68) return '#ffe0a3';
+      if (tone < 0.88) return '#d8ecff';
+      return '#ffbe6b';
+    }
+
+    if (spec.archetype === 'residential-warm') {
+      if (c === 2) {
+        return r % 2 === 0 ? '#7a634b' : '#574636';
+      }
+      if (state === 'off') return null;
+      if (roll > 0.28) return null;
+      const tone = rand();
+      if (tone < 0.54) return '#ffab4a';
+      if (tone < 0.86) return '#f5e8cc';
+      return '#7eb8ff';
+    }
+
+    if (state === 'lobby') {
+      return roll < 0.84 ? (roll < 0.5 ? '#ffe7bd' : '#c8e4ff') : null;
+    }
+    if (state === 'partial' && roll < 0.24) {
+      return rand() < 0.55 ? '#ffbe6b' : '#d6ebff';
+    }
+    if (r === 0 && c === Math.floor(cols / 2)) {
+      return '#ff9e66';
+    }
+    return null;
+  };
+
+  const paintDaytimeGlass = (gx: number, gy: number, gw: number, gh: number, subtleBright: boolean): void => {
+    const gGrad = ctx.createLinearGradient(gx, gy, gx, gy + gh);
+    if (subtleBright) {
+      gGrad.addColorStop(0, spec.dayGlassReflectHex);
+      gGrad.addColorStop(0.55, spec.dayGlassSecondaryHex);
+      gGrad.addColorStop(1, spec.dayGlassPrimaryHex);
+    } else {
+      gGrad.addColorStop(0, spec.dayGlassSecondaryHex);
+      gGrad.addColorStop(1, spec.dayGlassPrimaryHex);
+    }
+    ctx.fillStyle = gGrad;
+    ctx.fillRect(gx, gy, gw, gh);
+
+    const blindRoll = rand();
+    if (blindRoll < 0.42) {
+      const blindH = gh * (0.22 + rand() * 0.34);
+      ctx.fillStyle = 'rgba(18, 26, 36, 0.38)';
+      ctx.fillRect(gx + 1, gy + 1, gw - 2, blindH);
+    } else if (blindRoll < 0.68) {
+      ctx.fillStyle = 'rgba(116, 152, 184, 0.14)';
+      ctx.fillRect(gx + 1, gy + 1, gw * 0.48, gh * 0.36);
+    }
+
+    const gRough = gRoughMin + rand() * (gRoughMax - gRoughMin);
+    const gMetal = gMetalMin + rand() * (gMetalMax - gMetalMin);
+    rctx.fillStyle = grayHex(gRough);
+    rctx.fillRect(gx + 1, gy + 1, Math.max(1, gw - 2), Math.max(1, gh - 2));
+    mctx.fillStyle = grayHex(gMetal);
+    mctx.fillRect(gx + 1, gy + 1, Math.max(1, gw - 2), Math.max(1, gh - 2));
+  };
+
+  const paintNightWindow = (gx: number, gy: number, gw: number, gh: number, hexColor: string): void => {
+    const eGrad = ectx.createLinearGradient(gx, gy, gx, gy + gh);
+    eGrad.addColorStop(0, hexColor);
+    eGrad.addColorStop(0.72, hexColor);
+    eGrad.addColorStop(1, '#10141c');
+    ectx.fillStyle = eGrad;
+    ectx.fillRect(gx + 1, gy + 1, Math.max(1, gw - 2), Math.max(1, gh - 2));
+    ectx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ectx.fillRect(gx + 1, gy + gh * 0.52, Math.max(1, gw - 2), 1.4);
+    ectx.fillRect(gx + gw * 0.5 - 0.5, gy + 1, 1.0, Math.max(1, gh - 2));
+  };
+
+  for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const isBalconyCol = !isGlass && (c === 1 || c === 4);
-      const padX = isGlass ? 3 : 5;
-      const padY = isGlass ? 4 : 5;
+      const isBalconyCol = !isGlass && spec.archetype === 'residential-warm' && (c === 1 || c === 4);
+      const padX = isGlass ? 2.5 : 5;
+      const padY = isGlass ? 3.5 : 5;
       const wx = c * cellW + padX;
       const wy = r * cellH + padY;
       const ww = cellW - padX * 2;
       const wh = cellH - padY * 2;
 
-      const roll = rand();
-      const isWarmLit = roll < floorLitBias;
-      const isSkyReflect = !isWarmLit && roll < floorLitBias + 0.30;
+      const nightHex = pickNightWindowColor(r, c);
+      const subtleReflect = rand() < 0.36;
 
       if (isBalconyCol) {
-        // Deep shadowed Dhaka balcony recess
-        ctx.fillStyle = 'rgba(18, 17, 22, 0.68)';
+        ctx.fillStyle = 'rgba(18, 22, 28, 0.72)';
         ctx.fillRect(wx - 2, wy - 1, ww + 4, wh + 2);
-        // Inner doorway glass inside balcony — smooth glossy glass roughness (~0.15-0.18 -> #26-#2e)
-        if (isWarmLit) {
-          ctx.fillStyle = p.windowWarmHex;
-          ctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-          ectx.fillStyle = '#f2ae60';
-          ectx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-          rctx.fillStyle = '#282828';
-          rctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-        } else {
-          ctx.fillStyle = p.windowDarkHex;
-          ctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
-          rctx.fillStyle = '#2e2e2e';
-          rctx.fillRect(wx + 3, wy + 2, ww - 6, wh * 0.56);
+
+        paintDaytimeGlass(wx + 3, wy + 2, ww - 6, wh * 0.56, subtleReflect);
+        if (nightHex) {
+          paintNightWindow(wx + 3, wy + 2, ww - 6, wh * 0.56, nightHex);
         }
-        // Concrete balcony parapet + top coping highlight + vertical steel grille bars
-        ctx.fillStyle = p.balconyHex;
+
+        ctx.fillStyle = spec.balconyHex;
         ctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
-        ctx.fillStyle = 'rgba(255, 252, 245, 0.22)';
+        ctx.fillStyle = 'rgba(245, 240, 232, 0.18)';
         ctx.fillRect(wx - 3, wy + wh * 0.54, ww + 6, 2);
-        ctx.fillStyle = 'rgba(24, 26, 32, 0.58)';
+        ctx.fillStyle = 'rgba(22, 26, 32, 0.58)';
         for (let gx = wx; gx < wx + ww; gx += 5) {
           ctx.fillRect(gx, wy, 1.2, wh * 0.56);
         }
@@ -286,84 +385,61 @@ export function createFacadeTextureSet(
         bctx.fillRect(wx - 2, wy, ww + 4, wh * 0.55);
         bctx.fillStyle = '#e8e8e8';
         bctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
-        // Matte concrete balcony parapet (~0.88 -> #e0e0e0)
-        rctx.fillStyle = '#e2e2e2';
-        rctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
 
-        // Deep balcony alcove AO (strongest under top overhang & side walls, softer lower down)
+        rctx.fillStyle = grayHex(cRoughMax);
+        rctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
+        mctx.fillStyle = grayHex(spec.concreteMetalness);
+        mctx.fillRect(wx - 3, wy + wh * 0.56, ww + 6, wh * 0.44);
+
         const balcAo = actx.createLinearGradient(wx, wy - 1, wx, wy + wh * 0.56);
         balcAo.addColorStop(0, 'rgba(0, 0, 0, 0.54)');
         balcAo.addColorStop(0.45, 'rgba(0, 0, 0, 0.28)');
         balcAo.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
         actx.fillStyle = balcAo;
         actx.fillRect(wx - 2, wy - 1, ww + 4, wh * 0.57);
-        // Subtle crevice right beneath balcony parapet bottom edge
         actx.fillStyle = 'rgba(0, 0, 0, 0.24)';
         actx.fillRect(wx - 3, wy + wh, ww + 6, 2.5);
       } else {
-        // Window glass pane fill
-        if (isWarmLit) {
-          const wGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-          wGrad.addColorStop(0, p.windowWarmHex);
-          wGrad.addColorStop(1, '#d98f55');
-          ctx.fillStyle = wGrad;
-          ctx.fillRect(wx, wy, ww, wh);
-          ectx.fillStyle = rand() > 0.35 ? '#e8a556' : '#f5d298';
-          ectx.fillRect(wx, wy, ww, wh);
-        } else if (isSkyReflect) {
-          const rGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-          rGrad.addColorStop(0, isGlass ? '#5e88a6' : p.windowCoolHex);
-          rGrad.addColorStop(1, isGlass ? '#2e4c63' : '#4a5c6e');
-          ctx.fillStyle = rGrad;
-          ctx.fillRect(wx, wy, ww, wh);
-          ectx.fillStyle = isGlass ? '#283645' : '#1b1d26';
-          ectx.fillRect(wx, wy, ww, wh);
-        } else {
-          ctx.fillStyle = p.windowDarkHex;
-          ctx.fillRect(wx, wy, ww, wh);
+        paintDaytimeGlass(wx, wy, ww, wh, subtleReflect);
+
+        if (nightHex) {
+          paintNightWindow(wx, wy, ww, wh, nightHex);
+        } else if (isGlass && rand() < 0.22) {
+          ectx.fillStyle = '#0e1a29';
+          ectx.fillRect(wx + 1, wy + 1, Math.max(1, ww - 2), Math.max(1, wh - 2));
         }
 
-        // Recessed window depth: top & side reveal inner shadow
-        ctx.fillStyle = 'rgba(12, 14, 20, 0.48)';
+        ctx.fillStyle = 'rgba(10, 14, 20, 0.50)';
         ctx.fillRect(wx, wy, ww, 3);
         ctx.fillRect(wx, wy, 2, wh);
 
-        // Subtle interior blind / horizontal mullion bar
-        ctx.fillStyle = 'rgba(20, 22, 28, 0.5)';
+        ctx.fillStyle = 'rgba(18, 22, 28, 0.55)';
         ctx.fillRect(wx, wy + wh * 0.52, ww, 1.5);
         ctx.fillRect(wx + ww * 0.5 - 0.6, wy, 1.2, wh);
 
-        // Projecting sunshade cornice (chajja) + soft shadow under sill on concrete facades
         if (!isGlass) {
-          ctx.fillStyle = 'rgba(255, 250, 242, 0.34)';
+          ctx.fillStyle = 'rgba(248, 244, 238, 0.28)';
           ctx.fillRect(wx - 2, wy - 2.5, ww + 4, 2.5);
-          ctx.fillStyle = 'rgba(30, 26, 24, 0.24)';
+          ctx.fillStyle = 'rgba(28, 26, 24, 0.26)';
           ctx.fillRect(wx - 1, wy + wh, ww + 2, 2);
         }
 
-        // Recessed window bump (dark = recessed inward)
         bctx.fillStyle = '#303030';
         bctx.fillRect(wx, wy, ww, wh);
 
-        // High-contrast glossy window glass roughness:
-        // Curtain-wall glass towers ~0.11-0.14 (#1d-#24), residential/commercial panes ~0.14-0.18 (#24-#2e)
-        rctx.fillStyle = isGlass
-          ? (isSkyReflect ? '#1c1c1c' : '#242424')
-          : (isSkyReflect ? '#242424' : '#2c2c2c');
-        rctx.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
-        // Mullion frame bars slightly rougher than glass (~0.45 -> #73)
         rctx.fillStyle = '#737373';
-        rctx.fillRect(wx + 1, wy + wh * 0.52, ww - 2, 1.4);
-        rctx.fillRect(wx + ww * 0.5 - 0.6, wy + 1, 1.2, wh - 2);
+        rctx.fillRect(wx + 1, wy + wh * 0.52, Math.max(1, ww - 2), 1.4);
+        rctx.fillRect(wx + ww * 0.5 - 0.6, wy + 1, 1.2, Math.max(1, wh - 2));
+        mctx.fillStyle = '#4d4d4d';
+        mctx.fillRect(wx + 1, wy + wh * 0.52, Math.max(1, ww - 2), 1.4);
+        mctx.fillRect(wx + ww * 0.5 - 0.6, wy + 1, 1.2, Math.max(1, wh - 2));
 
-        // Window frame & recess crevice AO (strong top chajja overhang + inner frame perimeter)
         actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.44)';
         actx.fillRect(wx - 1, wy - 0.5, ww + 2, 3.2);
         actx.fillStyle = isGlass ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.32)';
         actx.fillRect(wx - 1, wy, 2.2, wh);
         actx.fillRect(wx + ww - 1.2, wy, 2.2, wh);
         if (!isGlass) {
-          // Soft shadow under concrete window sill
           actx.fillStyle = 'rgba(0, 0, 0, 0.22)';
           actx.fillRect(wx - 1, wy + wh, ww + 2, 2.2);
         }
@@ -371,48 +447,48 @@ export function createFacadeTextureSet(
     }
   }
 
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = maxAnisotropy;
+  if (spec.archetype === 'tech-accent' && spec.ledAccentHex) {
+    const primaryLed = spec.ledAccentHex;
+    const secondaryLed = slot === 2 ? '#00d4b8' : '#9ad8ff';
+    ectx.fillStyle = primaryLed;
+    ectx.fillRect(1, 0, 2.4, h);
+    ectx.fillRect(w - 3.4, 0, 2.4, h);
+    ectx.fillStyle = secondaryLed;
+    ectx.fillRect(0, Math.round(cellH * 0.12), w, 2.4);
+    ectx.fillStyle = primaryLed;
+    ectx.fillRect(0, Math.round(h * 0.5), w, 2.0);
+  }
 
-  const emissiveMap = new THREE.CanvasTexture(emissiveCanvas);
-  emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  emissiveMap.wrapS = THREE.RepeatWrapping;
-  emissiveMap.wrapT = THREE.RepeatWrapping;
-  emissiveMap.anisotropy = maxAnisotropy;
+  const configureTex = (tex: THREE.CanvasTexture, colorSpace: THREE.ColorSpace): THREE.CanvasTexture => {
+    tex.colorSpace = colorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = safeAniso;
+    return tex;
+  };
 
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.colorSpace = THREE.NoColorSpace;
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.anisotropy = maxAnisotropy;
+  const map = configureTex(new THREE.CanvasTexture(colorCanvas), THREE.SRGBColorSpace);
+  const emissiveMap = configureTex(new THREE.CanvasTexture(emissiveCanvas), THREE.SRGBColorSpace);
+  const bumpMap = configureTex(new THREE.CanvasTexture(bumpCanvas), THREE.NoColorSpace);
+  const roughnessMap = configureTex(new THREE.CanvasTexture(roughCanvas), THREE.NoColorSpace);
+  const metalnessMap = configureTex(new THREE.CanvasTexture(metalCanvas), THREE.NoColorSpace);
+  const aoMap = configureTex(new THREE.CanvasTexture(aoCanvas), THREE.NoColorSpace);
 
-  // Convert architectural height canvas (recessed windows, mullions, slabs, pilasters & plaster grain)
-  // into a crisp tangent-space normal map via Sobel gradient filter
   const heightData = bctx.getImageData(0, 0, w, h).data;
   const normalMap = canvasHeightDataToNormalTexture(
     heightData,
     w,
     h,
     isGlass ? 1.15 : 1.75,
-    maxAnisotropy,
+    safeAniso,
   );
+  normalMap.generateMipmaps = true;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
 
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.colorSpace = THREE.NoColorSpace;
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.anisotropy = maxAnisotropy;
-
-  const aoMap = new THREE.CanvasTexture(aoCanvas);
-  aoMap.colorSpace = THREE.NoColorSpace;
-  aoMap.wrapS = THREE.RepeatWrapping;
-  aoMap.wrapT = THREE.RepeatWrapping;
-  aoMap.anisotropy = maxAnisotropy;
-
-  return { map, emissiveMap, normalMap, bumpMap, roughnessMap, aoMap };
+  return { map, emissiveMap, normalMap, bumpMap, roughnessMap, metalnessMap, aoMap };
 }
 
 const DHAKA_SHOPS = [
