@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Deck, HitBox } from './aircraftModels';
+import { createVolumetricBeamGeometry, createVolumetricBeamMaterial } from './volumetricLight';
 
 /** Stylized light helicopter. Nose toward +Z, origin on the ground between the skids. */
 export type HelicopterLivery = 'silver' | 'rescue' | 'navy';
@@ -11,6 +12,7 @@ export interface HelicopterModel {
   tailRotor: THREE.Group;
   webWrap: THREE.Group;
   strobe: THREE.Object3D;
+  searchlight: THREE.Group;
   hitBoxes: HitBox[];
   decks: Deck[];
 }
@@ -44,7 +46,10 @@ function rod(a: [number, number, number], b: [number, number, number], radius: n
   return geo.translate(mid.x, mid.y, mid.z);
 }
 
-export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel {
+export function createHelicopterModel(
+  livery: HelicopterLivery,
+  sharedSearchlightMat?: THREE.ShaderMaterial,
+): HelicopterModel {
   const paint = LIVERY[livery];
   const std = (color: number, roughness: number, metalness: number, envMapIntensity: number) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness, envMapIntensity });
@@ -154,6 +159,31 @@ export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel
   bulb(strobe, 0xffffff, 0, 0.9, 0);
   root.add(strobe);
 
+  // Downward-angled volumetric patrol searchlight cone mounted under the nose
+  const searchlight = new THREE.Group();
+  searchlight.position.set(0, 1.25, 2.55);
+  const coneGeo = createVolumetricBeamGeometry(0.26, 7.2, 54, 18, 'negY');
+  const coneMat =
+    sharedSearchlightMat ??
+    createVolumetricBeamMaterial({
+      color: 0xfff1d6,
+      opacity: 0.34,
+      intensity: 0.0,
+      edgePower: 1.85,
+      lengthPower: 1.65,
+      sourceFade: 0.04,
+      nearFadeStart: 2.5,
+      nearFadeEnd: 10.0,
+      axis: 'negY',
+    });
+  const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+  coneMesh.rotation.x = -0.44;
+  coneMesh.renderOrder = 9;
+  coneMesh.frustumCulled = false;
+  searchlight.add(coneMesh);
+  searchlight.visible = false;
+  root.add(searchlight);
+
   const hitBoxes: HitBox[] = [
     { cx: 0, cy: 2.6, cz: 0.4, hx: 1.55, hy: 1.8, hz: 3.0 },
     { cx: 0, cy: 3.0, cz: -5.8, hx: 0.5, hy: 1.0, hz: 3.0 },
@@ -165,5 +195,5 @@ export function createHelicopterModel(livery: HelicopterLivery): HelicopterModel
     { xMin: 1.6, xMax: 3.5, y: 0.28, ySlope: 0, zBack: [-2.3, -2.3], zFront: [2.6, 2.6] },
   ];
 
-  return { root, mainRotor, tailRotor, webWrap, strobe, hitBoxes, decks };
+  return { root, mainRotor, tailRotor, webWrap, strobe, searchlight, hitBoxes, decks };
 }

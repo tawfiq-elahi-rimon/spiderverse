@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Coins, Sparkles, Volume2, VolumeX } from 'lucide-react';
-import { formatRaceTime, SKY_PRESET_ORDER, SKY_PRESETS } from '../game/courses';
+import { SKY_PRESET_ORDER, SKY_PRESETS } from '../game/courses';
 import { getSkinById } from '../game/skins';
-import type { CourseId, SkinId, SkyPresetId } from '../game/types';
+import type { SkinId, SkyPresetId } from '../game/types';
 
 interface TitleOverlayProps {
-  selectedCourse: CourseId;
   skyPresetId: SkyPresetId;
-  bestTimes: Partial<Record<CourseId, number>>;
   playerLevel: number;
   playerXp: number;
   playerCoins: number;
@@ -16,8 +14,6 @@ interface TitleOverlayProps {
   equippedSkinId: SkinId;
   unlockedRadiusKm: number;
   muted: boolean;
-  onSelectCourse: (id: CourseId) => void;
-  onLaunchCourse: (id: CourseId) => void;
   onPlayNow: () => void;
   onSelectSky: (id: SkyPresetId) => void;
   onOpenSuitShop: () => void;
@@ -29,9 +25,7 @@ interface TitleOverlayProps {
 }
 
 export function TitleOverlay({
-  selectedCourse,
   skyPresetId,
-  bestTimes,
   playerLevel,
   playerXp,
   playerCoins,
@@ -40,8 +34,6 @@ export function TitleOverlay({
   equippedSkinId,
   unlockedRadiusKm,
   muted,
-  onSelectCourse,
-  onLaunchCourse,
   onPlayNow,
   onSelectSky,
   onOpenSuitShop,
@@ -51,7 +43,6 @@ export function TitleOverlay({
   onOpenSettings,
   onToggleMute,
 }: TitleOverlayProps) {
-  const metroBest = bestTimes.metroRun;
   const equippedSkin = getSkinById(equippedSkinId);
   const [fontsReady, setFontsReady] = useState(() =>
     typeof document !== 'undefined' && document.fonts ? document.fonts.status === 'loaded' : true,
@@ -165,9 +156,7 @@ export function TitleOverlay({
           <div className="mt-3.5 w-14 h-[3px] bg-white/90" />
 
           <p className="mt-3.5 text-sm sm:text-[15px] font-medium text-white/82 tracking-wide">
-            {selectedCourse === 'metroRun'
-              ? 'Mirpur 10 ↔ Bijoy Sarani Run'
-              : 'Free Roam · Open Dhaka'}{' '}
+            Open-World Dhaka{' '}
             <span className="text-white/45 mx-1.5">·</span>
             <span className="text-white/70">
               Level {playerLevel} ({unlockedRadiusKm.toFixed(2)} km Radius)
@@ -189,59 +178,6 @@ export function TitleOverlay({
 
           {/* Clean Hairline-Divided Vertical Secondary Menu List */}
           <nav className="mt-6 w-full max-w-[320px] flex flex-col" aria-label="Main Menu">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectCourse('freeroam');
-                onLaunchCourse('freeroam');
-              }}
-              data-testid="mode-freeroam"
-              className="group flex items-center justify-between py-3 border-t border-white/15 text-left transition-colors cursor-pointer"
-            >
-              <div>
-                <div
-                  className={`text-sm font-semibold tracking-wide transition-colors ${
-                    selectedCourse === 'freeroam'
-                      ? 'text-white'
-                      : 'text-white/75 group-hover:text-white'
-                  }`}
-                >
-                  Free Roam (Open Dhaka)
-                </div>
-                <div className="text-[11px] text-white/50 mt-0.5">
-                  360° Shewrapara · East–West & MRT-6
-                </div>
-              </div>
-              <ArrowRight className="w-4 h-4 text-white/45 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectCourse('metroRun');
-                onLaunchCourse('metroRun');
-              }}
-              data-testid="mode-metroRun"
-              className="group flex items-center justify-between py-3 border-t border-white/15 text-left transition-colors cursor-pointer"
-            >
-              <div>
-                <div
-                  className={`text-sm font-semibold tracking-wide transition-colors ${
-                    selectedCourse === 'metroRun'
-                      ? 'text-white'
-                      : 'text-white/75 group-hover:text-white'
-                  }`}
-                >
-                  Mirpur 10 ↔ Bijoy Sarani Run
-                </div>
-                <div className="text-[11px] text-white/50 mt-0.5">
-                  11 Metro Viaduct Gates
-                  {metroBest !== undefined ? ` · PB ${formatRaceTime(metroBest)}` : ''}
-                </div>
-              </div>
-              <ArrowRight className="w-4 h-4 text-white/45 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
-            </button>
-
             <button
               type="button"
               onClick={onOpenSuitShop}
@@ -267,7 +203,7 @@ export function TitleOverlay({
             >
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold tracking-wide text-emerald-300 group-hover:text-white transition-colors">
-                  <span>Abilities &amp; Upgrades (LV 1–20)</span>
+                  <span>Abilities &amp; Upgrades</span>
                   {availableSkillPoints > 0 && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200">
                       <Sparkles className="w-2.5 h-2.5" />

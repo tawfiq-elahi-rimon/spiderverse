@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { PLAYER_SAFETY_BUBBLE_M } from './chunkStreaming';
 import { getCorridorCenterX, getCorridorTangentYaw } from './courses';
 import { createRadialAoTexture, type DhakaPbrTextureSet } from './pbrTextures';
+import type { SkyEnvironmentMode } from './skyEnvironment';
 import type { GraphicsQuality, VehicleCollider } from './types';
+import {
+  createVolumetricBeamGeometry,
+  createVolumetricBeamMaterial,
+  getVolumetricMoodProfile,
+  getVolumetricQualityFlags,
+} from './volumetricLight';
 
 interface MovingVehicle {
   id: string;
@@ -41,7 +48,7 @@ export interface DhakaTrafficSystem {
     pushVelZ?: number,
   ) => { stoppedNow: boolean; speed: number };
   setQuality: (quality: GraphicsQuality) => void;
-  setLightingMood: (isNightOrSunset: boolean) => void;
+  setLightingMood: (mood: boolean | SkyEnvironmentMode) => void;
   dispose: () => void;
 }
 
@@ -190,6 +197,33 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
   taillightMesh.frustumCulled = false;
   group.add(headlightMesh, taillightMesh);
 
+  // --- 6b. Instanced Volumetric Headlight Cones (< 180m in Sunset & Night on High quality; 0 extra lights!) ---
+  const MAX_HEADLIGHT_BEAM_DIST_SQ = 180 * 180;
+  const trafficBeamGeo = createVolumetricBeamGeometry(0.16, 1.75, 14.5, 12, 'z');
+  const trafficBeamMat = createVolumetricBeamMaterial({
+    color: 0xffe19c,
+    opacity: 0.34,
+    intensity: 0.0,
+    edgePower: 1.6,
+    lengthPower: 1.75,
+    sourceFade: 0.03,
+    nearFadeStart: 1.0,
+    nearFadeEnd: 4.5,
+  });
+  const trafficBeamMesh = new THREE.InstancedMesh(
+    trafficBeamGeo,
+    trafficBeamMat,
+    TOTAL_LIT_VEHICLES * 2,
+  );
+  trafficBeamMesh.frustumCulled = false;
+  trafficBeamMesh.renderOrder = 9;
+  trafficBeamMesh.visible = false;
+  for (let i = 0; i < TOTAL_LIT_VEHICLES * 2; i++) {
+    trafficBeamMesh.setMatrixAt(i, zeroMat);
+  }
+  trafficBeamMesh.instanceMatrix.needsUpdate = true;
+  group.add(trafficBeamMesh);
+
   // --- 7. Zero-Lag Pooled Under-Vehicle Contact AO Discs (moving + parked) ---
   const TOTAL_AO_SLOTS = MAX_BUSES + MAX_CNGS + MAX_CARS + MAX_RICKSHAWS + MAX_BIKES + MAX_PARKED;
   const ownsAoTex = !pbr;
@@ -230,6 +264,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     lightGeo,
     headMat,
     tailMat,
+    trafficBeamGeo,
+    trafficBeamMat,
     vehicleAoGeo,
     vehicleAoMat,
   );
@@ -408,15 +444,34 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     return { stoppedNow: false, speed: 0 };
   };
 
-  const setQuality = (quality: GraphicsQuality): void => {
-    activeRatio = quality === 'high' ? 1.0 : quality === 'medium' ? 0.65 : 0.35;
-    vehicleAoMesh.visible = quality !== 'low';
+  let currentQuality: GraphicsQuality = 'high';
+  let currentMood: SkyEnvironmentMode = 'day';
+
+  const syncTrafficVolumetricBeams = (): void => {
+    const flags = getVolumetricQualityFlags(currentQuality);
+    const profile = getVolumetricMoodProfile(currentMood);
+    const visible = flags.traffic && profile.trafficIntensity > 0.01;
+    trafficBeamMat.uniforms.uColor.value.setHex(profile.trafficColor);
+    trafficBeamMat.uniforms.uIntensity.value = visible ? profile.trafficIntensity : 0;
+    trafficBeamMesh.visible = visible;
   };
 
-  const setLightingMood = (isNightOrSunset: boolean): void => {
+  const setQuality = (quality: GraphicsQuality): void => {
+    currentQuality = quality;
+    activeRatio = quality === 'high' ? 1.0 : quality === 'medium' ? 0.65 : 0.35;
+    vehicleAoMesh.visible = quality !== 'low';
+    syncTrafficVolumetricBeams();
+  };
+
+  const setLightingMood = (mood: boolean | SkyEnvironmentMode): void => {
+    const resolvedMood: SkyEnvironmentMode =
+      typeof mood === 'boolean' ? (mood ? 'sunset' : 'day') : mood;
+    currentMood = resolvedMood;
+    const isNightOrSunset = resolvedMood === 'night' || resolvedMood === 'sunset';
     busWinMat.emissiveIntensity = isNightOrSunset ? 0.65 : 0.1;
     headMat.color.setHex(isNightOrSunset ? 0xfff8d6 : 0xe8e4d4);
     tailMat.color.setHex(isNightOrSunset ? 0xff2634 : 0xb8242e);
+    syncTrafficVolumetricBeams();
   };
 
   const _cullSphere = new THREE.Sphere(new THREE.Vector3(), 6.5);
@@ -446,6 +501,8 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
     if (hasLights) {
       headlightMesh.setMatrixAt(litIdx, zeroMat);
       taillightMesh.setMatrixAt(litIdx, zeroMat);
+      trafficBeamMesh.setMatrixAt(litIdx * 2, zeroMat);
+      trafficBeamMesh.setMatrixAt(litIdx * 2 + 1, zeroMat);
     }
   };
 
@@ -620,7 +677,9 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
         const lightScaleX =
           v.kind === 'bus' ? 1.35 : v.kind === 'cng' ? 0.68 : v.kind === 'bike' ? 0.32 : 1.0;
 
-        dummy.position.set(x + sinH * halfLen, lightY, v.z + cosH * halfLen);
+        const frontX = x + sinH * halfLen;
+        const frontZ = v.z + cosH * halfLen;
+        dummy.position.set(frontX, lightY, frontZ);
         dummy.rotation.set(0, heading, 0);
         dummy.scale.set(lightScaleX, 1, 1);
         dummy.updateMatrix();
@@ -629,8 +688,47 @@ export function createDhakaTrafficSystem(pbr?: DhakaPbrTextureSet): DhakaTraffic
         dummy.position.set(x - sinH * halfLen, lightY, v.z - cosH * halfLen);
         dummy.updateMatrix();
         taillightMesh.setMatrixAt(litIdx, dummy.matrix);
+
+        if (trafficBeamMesh.visible) {
+          const beamSlotA = litIdx * 2;
+          const beamSlotB = beamSlotA + 1;
+          if (distSqP <= MAX_HEADLIGHT_BEAM_DIST_SQ) {
+            const beamScaleR = v.kind === 'bus' ? 1.15 : v.kind === 'cng' ? 0.84 : v.kind === 'bike' ? 0.78 : 1.0;
+            const beamScaleLen = v.kind === 'bus' ? 1.24 : v.kind === 'cng' ? 0.86 : v.kind === 'bike' ? 0.80 : 1.0;
+            if (v.kind === 'bike') {
+              dummy.position.set(frontX, lightY, frontZ);
+              dummy.rotation.set(0.08, heading, 0);
+              dummy.scale.set(beamScaleR, beamScaleR, beamScaleLen);
+              dummy.updateMatrix();
+              trafficBeamMesh.setMatrixAt(beamSlotA, dummy.matrix);
+              trafficBeamMesh.setMatrixAt(beamSlotB, zeroMat);
+            } else {
+              const lateral = v.width * 0.34;
+              const rightX = cosH * lateral;
+              const rightZ = -sinH * lateral;
+              dummy.rotation.set(0.08, heading, 0);
+              dummy.scale.set(beamScaleR, beamScaleR, beamScaleLen);
+
+              dummy.position.set(frontX - rightX, lightY, frontZ - rightZ);
+              dummy.updateMatrix();
+              trafficBeamMesh.setMatrixAt(beamSlotA, dummy.matrix);
+
+              dummy.position.set(frontX + rightX, lightY, frontZ + rightZ);
+              dummy.updateMatrix();
+              trafficBeamMesh.setMatrixAt(beamSlotB, dummy.matrix);
+            }
+          } else {
+            trafficBeamMesh.setMatrixAt(beamSlotA, zeroMat);
+            trafficBeamMesh.setMatrixAt(beamSlotB, zeroMat);
+          }
+        }
         litIdx++;
       }
+    }
+
+    if (trafficBeamMesh.visible) {
+      trafficBeamMat.uniforms.uTime.value += Math.min(Math.max(dt, 0), 0.05);
+      trafficBeamMesh.instanceMatrix.needsUpdate = true;
     }
 
     busMesh.instanceMatrix.needsUpdate = true;

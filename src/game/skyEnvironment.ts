@@ -202,6 +202,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uStarIntensity;
   uniform vec3 uUrbanGlowColor;
   uniform float uUrbanGlowIntensity;
+  uniform float uLiveDomeClamp;
 
   varying vec3 vWorldDir;
 
@@ -271,9 +272,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // Faint warm Dhaka urban horizon skyglow (most visible at Night & Sunset)
     sky += uUrbanGlowColor * exp(-abs(y) * 10.5) * uUrbanGlowIntensity;
 
-    // 3. Crisp sun / moon disc + soft atmospheric corona
+    // 3. Crisp sun / moon disc + refined atmospheric corona
     float disc = smoothstep(uSunCoreSize - 0.0014, uSunCoreSize + 0.0005, sunDot);
-    float corona = pow(sunDot, 72.0) * 1.05;
+    float corona = pow(sunDot, 128.0) * 0.48;
     float aboveHorizonFade = smoothstep(-0.04, 0.02, y);
     sky += uSunColor * (disc * uSunCoreIntensity + corona) * aboveHorizonFade;
 
@@ -328,6 +329,13 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       sky = mix(sky, cloudCol, clamp(cloudAlpha * 0.88, 0.0, 0.92));
     }
 
+    // Soft-compress extreme live sky HDR peaks so daytime clouds/horizon never trigger milky bloom fog,
+    // while keeping the tight sun/moon disc glowing cleanly under selective UnrealBloomPass.
+    if (uLiveDomeClamp > 0.5) {
+      vec3 excess = max(sky - vec3(0.84), vec3(0.0));
+      sky = min(sky, vec3(0.84)) + excess / (1.0 + excess * 1.85);
+    }
+
     gl_FragColor = vec4(sky, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -361,6 +369,7 @@ function createSkyShaderUniforms(
     uStarIntensity: { value: cfg.starIntensity },
     uUrbanGlowColor: { value: new THREE.Color(cfg.urbanGlowColor) },
     uUrbanGlowIntensity: { value: cfg.urbanGlowIntensity },
+    uLiveDomeClamp: { value: 1.0 },
   };
 }
 
@@ -440,6 +449,7 @@ export function createSkyEnvironmentSystem(
   const bakeScene = new THREE.Scene();
   const bakeGeo = new THREE.SphereGeometry(12, 24, 16);
   const bakeUniforms = createSkyShaderUniforms(initialSky, true);
+  bakeUniforms.uLiveDomeClamp.value = 0.0;
   // Keep PMREM shader linear (toneMapped = false, no sRGB encode) so Three.js PBR IBL gets true HDR radiance
   const bakeMat = new THREE.ShaderMaterial({
     uniforms: bakeUniforms,

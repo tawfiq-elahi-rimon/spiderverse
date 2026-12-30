@@ -7,6 +7,13 @@ import {
   type AircraftModel,
 } from './aircraftModels';
 import { TEJGAON_RUNWAY } from './courses';
+import type { GraphicsQualityConfig } from './graphicsConfig';
+import type { SkyEnvironmentMode } from './skyEnvironment';
+import {
+  createVolumetricBeamMaterial,
+  getVolumetricMoodProfile,
+  getVolumetricQualityFlags,
+} from './volumetricLight';
 
 /**
  * Periodic landings and takeoffs on the Old Tejgaon Airport strip.
@@ -58,6 +65,8 @@ export interface RunwayTraffic {
   /** The four pooled models, so contact physics and audio can follow them. */
   models: AircraftModel[];
   getActiveFlights: () => { kind: AircraftKind; phase: FlightPhase; x: number; y: number; z: number }[];
+  setVolumetricMood: (mode: SkyEnvironmentMode) => void;
+  applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
   dispose: () => void;
 }
 
@@ -76,9 +85,22 @@ export function createRunwayTraffic(
   group.position.set(TEJGAON_RUNWAY.centerX, 0, TEJGAON_RUNWAY.centerZ);
   group.rotation.y = TEJGAON_RUNWAY.rotationY;
 
+  const landingBeamMat = createVolumetricBeamMaterial({
+    color: 0xffe5b0,
+    opacity: 0.44,
+    intensity: getVolumetricMoodProfile('day').aircraftIntensity,
+    edgePower: 1.7,
+    lengthPower: 1.8,
+    sourceFade: 0.035,
+    nearFadeStart: 3.0,
+    nearFadeEnd: 12.0,
+  });
+  let beamsEnabledByQuality = true;
+  let beamIntensity = getVolumetricMoodProfile('day').aircraftIntensity;
+
   // One pre-built model per type, reused forever
   const flights: Flight[] = KINDS.map((kind) => {
-    const model = createAircraftModel(kind);
+    const model = createAircraftModel(kind, landingBeamMat);
     model.root.visible = false;
     group.add(model.root);
     return {
@@ -149,6 +171,7 @@ export function createRunwayTraffic(
 
   const retire = (f: Flight) => {
     f.phase = 'idle';
+    f.model.landingBeam.visible = false;
     f.model.root.visible = false;
   };
 
@@ -253,11 +276,20 @@ export function createRunwayTraffic(
       group.updateMatrixWorld();
     }
 
+    landingBeamMat.uniforms.uTime.value = clock;
+    const beamAllowed = beamsEnabledByQuality && beamIntensity > 0.01;
     for (const f of flights) {
       if (f.phase === 'idle') continue;
       stepFlight(f, dt);
       applyTransform(f);
       f.model.strobe.visible = strobeOn;
+      // Landing-light cone active on approach, rollout, takeoff & initial climb; shuts OFF once gear retracts
+      f.model.landingBeam.visible =
+        beamAllowed &&
+        (f.phase === 'approach' ||
+          f.phase === 'rollout' ||
+          f.phase === 'takeoff' ||
+          (f.phase === 'climb' && f.model.gear.visible));
       if (f.model.propeller) f.model.propeller.rotation.z += dt * (f.phase === 'pause' ? 14 : 34);
       if (emitContrailsNow && (f.phase === 'climb' || f.phase === 'approach') && f.y > 58) {
         const wingOffset = AIRCRAFT_SPECS[f.model.kind].halfSpan * 0.72;
@@ -276,6 +308,32 @@ export function createRunwayTraffic(
     }
   };
 
+  const syncBeamVis = () => {
+    const beamAllowed = beamsEnabledByQuality && beamIntensity > 0.01;
+    landingBeamMat.uniforms.uIntensity.value = beamAllowed ? beamIntensity : 0;
+    for (const f of flights) {
+      f.model.landingBeam.visible =
+        beamAllowed &&
+        f.phase !== 'idle' &&
+        (f.phase === 'approach' ||
+          f.phase === 'rollout' ||
+          f.phase === 'takeoff' ||
+          (f.phase === 'climb' && f.model.gear.visible));
+    }
+  };
+
+  const setVolumetricMood = (mode: SkyEnvironmentMode) => {
+    const profile = getVolumetricMoodProfile(mode);
+    beamIntensity = profile.aircraftIntensity;
+    landingBeamMat.uniforms.uColor.value.setHex(profile.aircraftColor);
+    syncBeamVis();
+  };
+
+  const applyGraphicsConfig = (cfg: GraphicsQualityConfig) => {
+    beamsEnabledByQuality = getVolumetricQualityFlags(cfg.quality).aircraft;
+    syncBeamVis();
+  };
+
   const getActiveFlights = () =>
     flights
       .filter((f) => f.phase !== 'idle')
@@ -289,9 +347,18 @@ export function createRunwayTraffic(
         for (const m of Array.isArray(obj.material) ? obj.material : [obj.material]) seen.add(m);
       }
     });
+    seen.add(landingBeamMat);
     for (const resource of seen) resource.dispose();
     group.clear();
   };
 
-  return { group, models: flights.map((f) => f.model), update, getActiveFlights, dispose };
+  return {
+    group,
+    models: flights.map((f) => f.model),
+    update,
+    getActiveFlights,
+    setVolumetricMood,
+    applyGraphicsConfig,
+    dispose,
+  };
 }

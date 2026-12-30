@@ -3,7 +3,14 @@ import { HELIPADS, PAD_Y, runwayToWorld } from './airfield';
 import type { AviationFx } from './aviationFx';
 import { TEJGAON_RUNWAY } from './courses';
 import { createHelicopterModel, type HelicopterLivery, type HelicopterModel } from './helicopterModel';
+import type { GraphicsQualityConfig } from './graphicsConfig';
+import type { SkyEnvironmentMode } from './skyEnvironment';
 import type { Skyline } from './skyline';
+import {
+  createVolumetricBeamMaterial,
+  getVolumetricMoodProfile,
+  getVolumetricQualityFlags,
+} from './volumetricLight';
 
 export type HeliState =
   | 'parked' | 'cruise' | 'approach' | 'hover' | 'descend' | 'onPad' | 'liftoff'
@@ -36,6 +43,8 @@ export interface HelicopterFleet {
   webTrap: (heli: Helicopter) => boolean;
   /** World positions of impacts since the last call. */
   takeExplosions: () => THREE.Vector3[];
+  setVolumetricMood: (mode: SkyEnvironmentMode) => void;
+  applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
 }
 
 const WEB_RANGE = 140;
@@ -59,8 +68,22 @@ export function createHelicopterFleet(
     h.target.set(CITY_CENTER.x + Math.cos(a) * r, 85 + rng() * 105, CITY_CENTER.z + Math.sin(a) * r);
   };
 
+  const searchlightMat = createVolumetricBeamMaterial({
+    color: 0xfff1d6,
+    opacity: 0.34,
+    intensity: 0.0,
+    edgePower: 1.85,
+    lengthPower: 1.65,
+    sourceFade: 0.04,
+    nearFadeStart: 2.5,
+    nearFadeEnd: 10.0,
+    axis: 'negY',
+  });
+  let searchlightEnabledByQuality = true;
+  let searchlightIntensity = 0;
+
   const make = (livery: HelicopterLivery): Helicopter => {
-    const model = createHelicopterModel(livery);
+    const model = createHelicopterModel(livery, searchlightMat);
     group.add(model.root);
     return {
       model, state: 'cruise', timer: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(),
@@ -256,7 +279,10 @@ export function createHelicopterFleet(
     landingTimer -= dt;
     if (landingTimer <= 0 && dispatchLanding()) landingTimer = 25 + rng() * 20;
     const strobeOn = (clock + 0.5) % 1.1 < 0.09;
-    for (const h of units) {
+    searchlightMat.uniforms.uTime.value = clock;
+    const beamAllowed = searchlightEnabledByQuality && searchlightIntensity > 0.01;
+    for (let idx = 0; idx < units.length; idx++) {
+      const h = units[idx];
       if (h.state !== 'webbed' && h.state !== 'crashing') {
         tmp.copy(h.pos);
         step(h, dt);
@@ -264,12 +290,18 @@ export function createHelicopterFleet(
       } else {
         step(h, dt);
       }
-      const { root, mainRotor, tailRotor, strobe } = h.model;
+      const { root, mainRotor, tailRotor, strobe, searchlight } = h.model;
       root.position.copy(h.pos);
       root.rotation.set(h.pitch, h.yaw, h.roll);
       mainRotor.rotation.y += dt * 34 * h.rpm;
       tailRotor.rotation.x += dt * 48 * h.rpm;
       strobe.visible = strobeOn;
+
+      const beamOn = beamAllowed && AIRBORNE.has(h.state);
+      searchlight.visible = beamOn;
+      if (beamOn) {
+        searchlight.rotation.y = Math.sin(clock * 0.85 + idx * 2.15) * 0.30;
+      }
 
       // Circular ground rotor downwash dust under low-hovering/spooling helicopters (< 18m)
       if (
@@ -313,10 +345,39 @@ export function createHelicopterFleet(
     return true;
   };
 
+  const syncSearchlights = () => {
+    const beamAllowed = searchlightEnabledByQuality && searchlightIntensity > 0.01;
+    searchlightMat.uniforms.uIntensity.value = beamAllowed ? searchlightIntensity : 0;
+    for (const h of units) {
+      h.model.searchlight.visible = beamAllowed && AIRBORNE.has(h.state);
+    }
+  };
+
+  const setVolumetricMood = (mode: SkyEnvironmentMode) => {
+    const profile = getVolumetricMoodProfile(mode);
+    searchlightIntensity = profile.heliIntensity;
+    searchlightMat.uniforms.uColor.value.setHex(profile.heliColor);
+    syncSearchlights();
+  };
+
+  const applyGraphicsConfig = (cfg: GraphicsQualityConfig) => {
+    searchlightEnabledByQuality = getVolumetricQualityFlags(cfg.quality).helicopter;
+    syncSearchlights();
+  };
+
   update(0);
 
   const none: THREE.Vector3[] = [];
   const takeExplosions = () => (explosions.length ? explosions.splice(0) : none);
 
-  return { group, units, update, findWebTarget, webTrap, takeExplosions };
+  return {
+    group,
+    units,
+    update,
+    findWebTarget,
+    webTrap,
+    takeExplosions,
+    setVolumetricMood,
+    applyGraphicsConfig,
+  };
 }

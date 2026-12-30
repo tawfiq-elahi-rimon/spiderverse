@@ -75,6 +75,18 @@ import {
   type PlanarWaterSystem,
 } from './planarWater';
 import {
+  computeKineticFov,
+  createPostProcessingPipeline,
+  dampFov,
+  FOV_BASE,
+  FOV_TITLE,
+  getFilmicExposureForMood,
+  MOTION_BLUR_KICK_DURATION_SEC,
+  shouldUpdateFovProjection,
+  type PostProcessingPipeline,
+  type PostProcessingState,
+} from './postProcessing';
+import {
   applyShadowQualityToLight,
   computeShadowDiscState,
   computeTexelSnappedShadowPose,
@@ -90,6 +102,7 @@ import {
 } from './subsurfaceRim';
 import { createContactShadowTexture } from './textures';
 import { createDhakaTrafficSystem, type DhakaTrafficSystem } from './trafficSystem';
+import { createSunbeamCluster, type SunbeamClusterSystem } from './volumetricLight';
 import type {
   AbilityKey,
   BossId,
@@ -183,7 +196,12 @@ export class SwingverseEngine {
 
   // Unified pooled AAA soft-sprite particle system (zero GC, zero extra lights)
   private aaaParticles: AAAParticleSystem;
+  private sunbeams: SunbeamClusterSystem;
+  private postProcessing: PostProcessingPipeline;
   private airbornePeakY = 0;
+  private prevSwinging = false;
+  private prevDiving = false;
+  private motionBlurKickTimer = 0;
 
   // Audio
   public audio: SwingAudio;
@@ -272,7 +290,7 @@ export class SwingverseEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = getFilmicExposureForMood(this.skyPresetId);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -290,7 +308,23 @@ export class SwingverseEngine {
     this.skyEnv = createSkyEnvironmentSystem(this.renderer, this.skyPresetId, this.graphicsConfig);
     this.scene.add(this.skyEnv.dome);
 
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.4, 3000);
+    this.camera = new THREE.PerspectiveCamera(FOV_BASE, width / height, 0.4, 3000);
+
+    const supportsHalfFloat =
+      this.renderer.capabilities.isWebGL2 &&
+      Boolean(this.renderer.extensions.has('EXT_color_buffer_float'));
+
+    // Modular EffectComposer post-processing pipeline (Selective Bloom + Radial Motion Blur + Color Grade + OutputPass)
+    this.postProcessing = createPostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      width,
+      height,
+      this.renderer.getPixelRatio(),
+      supportsHalfFloat,
+      this.skyPresetId,
+    );
 
     // Warm Golden-Hour / Sunset / Daylight Dhaka Lighting Rig (zero extra WebGL lights)
     const preset = SKY_PRESETS[this.skyPresetId];
@@ -331,9 +365,6 @@ export class SwingverseEngine {
     this.scene.add(this.cityVisuals.group);
 
     // Real-Time Fresnel Planar Mirror Reflection Water on Agargaon Lake (strict 750m + frustum + High quality gated)
-    const supportsHalfFloat =
-      this.renderer.capabilities.isWebGL2 &&
-      Boolean(this.renderer.extensions.has('EXT_color_buffer_float'));
     this.planarWater = createPlanarWaterSystem(
       this.cityVisuals.pbr.waterNormal,
       this.isSoftwareGl,
@@ -361,6 +392,10 @@ export class SwingverseEngine {
     // Dr. Doom & 3 Latverian Witches Boss Encounter Visuals (0 extra WebGL lights!)
     this.combatVisuals = new CombatVisualSystem(this.aaaParticles);
     this.scene.add(this.combatVisuals.group);
+
+    // Atmospheric diagonal sunbeam god-ray shafts between Dhaka skyscrapers (0 extra WebGL lights!)
+    this.sunbeams = createSunbeamCluster();
+    this.scene.add(this.sunbeams.group);
 
     // Apply Crisp Dhaka Daylight (or Sunset / Night) Sky & Lighting Mood + Saved AAA Graphics Preset
     this.applySkyPreset(this.skyPresetId);
@@ -665,6 +700,7 @@ export class SwingverseEngine {
           spawnParam === 'lake' ||
           spawnParam === 'boss' ||
           spawnParam === 'boss2' ||
+          spawnParam === 'highspeed' ||
           bossParam === 'final-gauntlet' ||
           isValidBossId(bossParam)
         ) {
@@ -677,10 +713,17 @@ export class SwingverseEngine {
       this.syncCameraInstant();
     } else {
       this.clearInputs();
+      this.motionBlurKickTimer = 0;
+      this.prevSwinging = false;
+      this.prevDiving = false;
+      this.postProcessing.update(0, nextPhase, 0, this.graphicsConfig, 0);
       this.audio.updateWind(0, false);
       this.audio.updateAviation(Infinity, Infinity, 0, false, false);
       if (nextPhase === 'title') {
         this.syncTitleCameraInstant();
+      } else if (shouldUpdateFovProjection(this.camera.fov, FOV_BASE)) {
+        this.camera.fov = FOV_BASE;
+        this.camera.updateProjectionMatrix();
       }
       this.exitPointerLock();
     }
@@ -762,6 +805,14 @@ export class SwingverseEngine {
         pitch: -0.08,
       };
     }
+    if (spawnParam === 'highspeed') {
+      const z = 180;
+      return {
+        pos: { x: getCorridorCenterX(z) + 1.8, y: 26.5, z },
+        yaw: Math.PI,
+        pitch: 0.04,
+      };
+    }
     return { pos: this.course.startPos, yaw: this.course.startYaw, pitch: 0.12 };
   }
 
@@ -783,6 +834,9 @@ export class SwingverseEngine {
     this.runCoinsEarned = 0;
     this.damageFlash = 0;
     this.lastDamageCause = 'Defeated in Dhaka';
+    this.motionBlurKickTimer = 0;
+    this.prevSwinging = false;
+    this.prevDiving = false;
     this.camPitch = spawn.pitch;
     this.actionBanner =
       this.course.checkpoints.length > 0
@@ -795,6 +849,13 @@ export class SwingverseEngine {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const spawnParam = params?.get('spawn') ?? null;
     const bossParam = params?.get('boss') ?? null;
+    if (spawnParam === 'highspeed') {
+      this.player.grounded = false;
+      this.player.vel.x = 0;
+      this.player.vel.y = 5;
+      this.player.vel.z = -112;
+      this.motionBlurKickTimer = MOTION_BLUR_KICK_DURATION_SEC;
+    }
     if (bossParam === 'final-gauntlet') {
       this.triggerBossEncounter(1, 'final-gauntlet');
     } else if (isValidBossId(bossParam)) {
@@ -835,6 +896,9 @@ export class SwingverseEngine {
     const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const targetDpr = this.isSoftwareGl ? 1 : Math.min(deviceDpr, cfg.maxPixelRatio);
     this.renderer.setPixelRatio(targetDpr);
+    const width = Math.max(this.container.clientWidth || window.innerWidth, 320);
+    const height = Math.max(this.container.clientHeight || window.innerHeight, 240);
+    this.postProcessing.resize(width, height, targetDpr);
 
     this.activeShadowConfig = applyShadowQualityToLight(
       this.renderer,
@@ -844,10 +908,11 @@ export class SwingverseEngine {
     );
     this.syncSunLightDirection();
 
-    this.renderer.toneMapping = cfg.enableFilmicColorGrade
-      ? THREE.ACESFilmicToneMapping
-      : THREE.NoToneMapping;
-    this.renderer.toneMappingExposure = cfg.enableFilmicColorGrade ? 1.06 : 1.0;
+    // ACES Filmic Tone Mapping stays enabled across High, Medium, and Low for cinema highlight roll-off
+    const activeMood = this.atmosphereMode === 'battleworld' ? 'battleworld' : this.skyPresetId;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = getFilmicExposureForMood(activeMood);
+    this.postProcessing.setMood(activeMood);
 
     const { cameraFar } = computeHorizonFogRange(cfg.chunkDrawRadius);
     this.camera.far = cameraFar;
@@ -860,6 +925,7 @@ export class SwingverseEngine {
     this.aviation.applyGraphicsConfig(cfg);
     this.aaaParticles.setParticleScale(cfg.particleScale);
     this.traffic.setQuality(quality);
+    this.sunbeams.applyQuality(quality);
     this.applyHorizonFog();
 
     if (this.player) {
@@ -885,6 +951,10 @@ export class SwingverseEngine {
 
   public getParticleStats(): ParticlePoolStats {
     return this.aaaParticles.getStats();
+  }
+
+  public getPostProcessingStats(): PostProcessingState {
+    return this.postProcessing.getState();
   }
 
   private updateChunkStreaming(): void {
@@ -1055,6 +1125,9 @@ export class SwingverseEngine {
   private applySkyPreset(skyId: SkyPresetId): void {
     const preset = SKY_PRESETS[skyId];
     this.skyEnv.applyMode(skyId, this.scene);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = getFilmicExposureForMood(skyId);
+    this.postProcessing.setMood(skyId);
     this.applyHorizonFog();
 
     this.keyLight.color.setHex(preset.keyLightColor);
@@ -1068,7 +1141,9 @@ export class SwingverseEngine {
     syncSubsurfaceSkyMood(skyId, this._sunDir);
 
     this.cityVisuals.applyLightingMood(preset);
-    this.traffic.setLightingMood(preset.isNight || preset.id === 'sunset');
+    this.traffic.setLightingMood(skyId);
+    this.aviation.setVolumetricMood(skyId);
+    this.sunbeams.applyMood(skyId);
     const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
     this.planarWater.applySkyMode(
       skyId,
@@ -1100,6 +1175,9 @@ export class SwingverseEngine {
 
     if (desiredMode === 'battleworld') {
       this.skyEnv.applyMode('battleworld', this.scene);
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = getFilmicExposureForMood('battleworld');
+      this.postProcessing.setMood('battleworld');
       this.applyHorizonFog();
       this.keyLight.color.setHex(0xfff8dc);
       this.keyLight.intensity = 2.6;
@@ -1110,6 +1188,10 @@ export class SwingverseEngine {
       this.rimLight.intensity = 1.0;
       this.syncSunLightDirection();
       syncSubsurfaceSkyMood('battleworld', this._sunDir);
+      this.cityVisuals.setVolumetricMood('battleworld');
+      this.traffic.setLightingMood('battleworld');
+      this.aviation.setVolumetricMood('battleworld');
+      this.sunbeams.applyMood('battleworld');
       const fogRange = computeHorizonFogRange(this.graphicsConfig.chunkDrawRadius);
       this.planarWater.applySkyMode(
         'battleworld',
@@ -1309,7 +1391,8 @@ export class SwingverseEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    this.renderer.render(this.scene, this.camera);
+    this.postProcessing.resize(width, height, this.renderer.getPixelRatio());
+    this.postProcessing.render();
   };
 
   private bindEvents(): void {
@@ -1322,6 +1405,7 @@ export class SwingverseEngine {
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    document.addEventListener('fullscreenchange', this.onResize);
     window.addEventListener('resize', this.onResize);
   }
 
@@ -1511,8 +1595,9 @@ export class SwingverseEngine {
       this.camTarget.lerp(this._v2.set(focusX, focusY, focusZ), k);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
-      if (Math.abs(this.camera.fov - 48) > 0.15) {
-        this.camera.fov += (48 - this.camera.fov) * k;
+      const nextTitleFov = dampFov(this.camera.fov, FOV_TITLE, dt);
+      if (shouldUpdateFovProjection(this.camera.fov, nextTitleFov)) {
+        this.camera.fov = nextTitleFov;
         this.camera.updateProjectionMatrix();
       }
       return;
@@ -1520,6 +1605,7 @@ export class SwingverseEngine {
 
     // True 360° Free-Orbit Heroic Third-Person Camera (orbits smoothly around idle character to view front face!)
     const speed = vecLength(this.player.vel);
+    const speedKmh = speed * 3.6;
     const speedNorm = Math.min(1, speed / 60);
     const isIdleInspect = this.player.grounded && speed < 1.8 && !this.player.swinging;
 
@@ -1565,10 +1651,16 @@ export class SwingverseEngine {
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     this.camera.lookAt(this.camTarget);
 
-    // Dynamic FOV rush on fast swings & dives
-    const targetFov = 59 + speedNorm * 19 + (this.player.diving ? 6 : 0);
-    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
-      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6.8 * dt));
+    // Dynamic kinetic swing & dive FOV (62 deg base -> 78-82 deg at 450 km/h; instant return when paused)
+    const targetFov = computeKineticFov(
+      speedKmh,
+      this.player.diving,
+      this.graphicsQuality,
+      this.phase,
+    );
+    const nextFov = dampFov(this.camera.fov, targetFov, dt, this.phase !== 'playing');
+    if (shouldUpdateFovProjection(this.camera.fov, nextFov)) {
+      this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -2359,6 +2451,20 @@ export class SwingverseEngine {
         }
 
         const spdKmh = vecLength(this.player.vel) * 3.6;
+        // Brief ~0.25s radial velocity-kick boost when nose-diving (Q) or releasing a high-speed swing arc
+        if (this.motionBlurKickTimer > 0) {
+          this.motionBlurKickTimer = Math.max(0, this.motionBlurKickTimer - dt);
+        }
+        const releasedFastSwing = this.prevSwinging && !this.player.swinging && spdKmh >= 105;
+        const startedFastDive = !this.prevDiving && this.player.diving && spdKmh >= 95;
+        if (releasedFastSwing || startedFastDive) {
+          this.motionBlurKickTimer = MOTION_BLUR_KICK_DURATION_SEC;
+        } else if (this.player.diving && spdKmh >= 145) {
+          this.motionBlurKickTimer = Math.max(this.motionBlurKickTimer, 0.14);
+        }
+        this.prevSwinging = this.player.swinging;
+        this.prevDiving = this.player.diving;
+
         this.audio.updateWind(spdKmh, true);
         const avSound = this.aviation.soundState(this.player.pos);
         this.audio.updateAviation(
@@ -2509,6 +2615,8 @@ export class SwingverseEngine {
       this.renderer.domElement.clientHeight || 900,
     );
     this.skyEnv.update(this.camera.position, dt);
+    this.camera.getWorldDirection(this._v1);
+    this.sunbeams.update(this.player.pos, this.camera.position, this._v1, this._sunDir, dt);
 
     // GTA-style 280m spatial chunk streaming & strict behind-camera frustum culling (zero GC)
     this.updateChunkStreaming();
@@ -2548,7 +2656,15 @@ export class SwingverseEngine {
       this.skyEnv.dome,
     );
 
-    this.renderer.render(this.scene, this.camera);
+    const renderSpeedKmh = this.phase === 'playing' ? vecLength(this.player.vel) * 3.6 : 0;
+    this.postProcessing.update(
+      renderSpeedKmh,
+      this.phase,
+      this.motionBlurKickTimer,
+      this.graphicsConfig,
+      dt,
+    );
+    this.postProcessing.render();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -2571,6 +2687,7 @@ export class SwingverseEngine {
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    document.removeEventListener('fullscreenchange', this.onResize);
     window.removeEventListener('resize', this.onResize);
 
     this.exitPointerLock();
@@ -2596,6 +2713,8 @@ export class SwingverseEngine {
     this.shadowDisc.geometry.dispose();
     (this.shadowDisc.material as THREE.Material).dispose();
     this.aaaParticles.dispose();
+    this.sunbeams.dispose();
+    this.postProcessing.dispose();
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {

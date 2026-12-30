@@ -10,6 +10,7 @@ import { createRunwayTraffic, RUNWAY_Y, type RunwayTraffic } from './runwayTraff
 import { createSkyline } from './skyline';
 import type { GraphicsQualityConfig } from './graphicsConfig';
 import type { DhakaPbrTextureSet } from './pbrTextures';
+import type { SkyEnvironmentMode } from './skyEnvironment';
 import type { BuildingBox, PlayerSimState, Vec3 } from './types';
 
 /** Everything that flies (or is parked) over Dhaka, behind one interface for the engine. */
@@ -28,6 +29,7 @@ export interface Aviation {
   runway: RunwayTraffic;
   update: (dt: number, focus: Vec3) => void;
   setAirfieldVisible: (visible: boolean) => void;
+  setVolumetricMood: (mode: SkyEnvironmentMode) => void;
   applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
   soundState: (listener: Vec3) => AviationSoundState;
   /** Gentle shove if the player is close to an explosion. Returns distances of new blasts. */
@@ -219,6 +221,17 @@ export function createAviation(
     group.clear();
   };
 
+  const setVolumetricMood = (mode: SkyEnvironmentMode) => {
+    runway.setVolumetricMood(mode);
+    helicopters.setVolumetricMood(mode);
+  };
+
+  const applyGraphicsConfig = (cfg: GraphicsQualityConfig) => {
+    airfield.applyGraphicsConfig(cfg);
+    runway.applyGraphicsConfig(cfg);
+    helicopters.applyGraphicsConfig(cfg);
+  };
+
   update(0, { x: TEJGAON_RUNWAY.centerX, y: 0, z: TEJGAON_RUNWAY.centerZ });
 
   return {
@@ -228,7 +241,8 @@ export function createAviation(
     runway,
     update,
     setAirfieldVisible,
-    applyGraphicsConfig: airfield.applyGraphicsConfig,
+    setVolumetricMood,
+    applyGraphicsConfig,
     soundState,
     applyExplosions,
     dispose,

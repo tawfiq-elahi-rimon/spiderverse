@@ -24,6 +24,7 @@ import {
   type DhakaPbrTextureSet,
 } from './pbrTextures';
 import { applyFoliageSubsurfaceScattering } from './subsurfaceRim';
+import type { SkyEnvironmentMode } from './skyEnvironment';
 import {
   createBegumRokeyaRoadTexture,
   createBoundaryWallTexture,
@@ -40,10 +41,17 @@ import {
 import type {
   BuildingBox,
   Checkpoint,
+  GraphicsQuality,
   LiveTrainMapPoint,
   MetroStation,
   TrainCollider,
 } from './types';
+import {
+  createVolumetricBeamGeometry,
+  createVolumetricBeamMaterial,
+  getVolumetricMoodProfile,
+  getVolumetricQualityFlags,
+} from './volumetricLight';
 
 export interface TrainPositionSample {
   x: number;
@@ -70,6 +78,7 @@ export interface CityVisuals {
   setBoundaryIntensity: (alpha: number, simTime: number) => void;
   setUnlockedRadius: (radiusM: number, playerLevel: number) => void;
   applyLightingMood: (preset: SkyPreset) => void;
+  setVolumetricMood: (mode: SkyEnvironmentMode) => void;
   applyGraphicsConfig: (cfg: GraphicsQualityConfig) => void;
   dispose: () => void;
 }
@@ -1346,6 +1355,22 @@ export function buildCityScene(
   const TRAIN_CAR_LEN = 17.2;
   const TRAIN_HALF_LEN = (TRAIN_NUM_CARS * TRAIN_CAR_LEN) * 0.5;
 
+  // Shared volumetric twin headlight beam geometry & Fresnel shader material for all MRT-6 trains (0 extra lights!)
+  const metroBeamGeo = trackGeo(createVolumetricBeamGeometry(0.24, 2.55, 38, 18, 'z'));
+  const metroBeamMat = trackMat(
+    createVolumetricBeamMaterial({
+      color: 0xffe9be,
+      opacity: 0.46,
+      intensity: 0.26,
+      edgePower: 1.55,
+      lengthPower: 1.65,
+      sourceFade: 0.02,
+      nearFadeStart: 1.0,
+      nearFadeEnd: 4.5,
+    }),
+  );
+  const metroBeamMeshes: THREE.Mesh[] = [];
+
   const buildAuthentic6CoachMetroTrain = (initialDir: -1 | 1): THREE.Group => {
     const train = new THREE.Group();
     const numCars = TRAIN_NUM_CARS;
@@ -1536,6 +1561,17 @@ export function buildCityScene(
         lamp.rotation.x = Math.PI / 2;
         lamp.position.set(lx, 1.36, endZ + endSign * 0.215);
         train.add(lamp);
+
+        // Twin glowing volumetric headlight cones projecting ~35m down the elevated MRT-6 viaduct tracks
+        if (endSign > 0) {
+          const beam = new THREE.Mesh(metroBeamGeo, metroBeamMat);
+          beam.position.set(lx, 1.36, endZ + 0.24);
+          beam.rotation.x = 0.045;
+          beam.renderOrder = 9;
+          beam.frustumCulled = false;
+          train.add(beam);
+          metroBeamMeshes.push(beam);
+        }
       }
     }
 
@@ -1662,6 +1698,7 @@ export function buildCityScene(
 
   const updateMetroTrains = (dt: number, simTime: number): void => {
     const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
+    metroBeamMat.uniforms.uTime.value = simTime;
     const minStZ = activeStations[0]?.z ?? -1945;
     const maxStZ = activeStations[activeStations.length - 1]?.z ?? 2725;
 
@@ -2617,6 +2654,25 @@ export function buildCityScene(
     activeStations = getUnlockedStations(playerLevel);
   };
 
+  let currentMetroVolumetricMode: SkyEnvironmentMode = 'day';
+  let currentMetroVolumetricQuality: GraphicsQuality = 'high';
+  const syncMetroVolumetricBeams = (): void => {
+    const flags = getVolumetricQualityFlags(currentMetroVolumetricQuality);
+    const profile = getVolumetricMoodProfile(currentMetroVolumetricMode);
+    const visible = flags.metro && profile.metroIntensity > 0.01;
+    metroBeamMat.uniforms.uColor.value.setHex(profile.metroColor);
+    metroBeamMat.uniforms.uIntensity.value = visible ? profile.metroIntensity : 0;
+    for (let i = 0; i < metroBeamMeshes.length; i++) {
+      metroBeamMeshes[i].visible = visible;
+    }
+  };
+  syncMetroVolumetricBeams();
+
+  const setVolumetricMood = (mode: SkyEnvironmentMode): void => {
+    currentMetroVolumetricMode = mode;
+    syncMetroVolumetricBeams();
+  };
+
   const applyLightingMood = (preset: SkyPreset): void => {
     for (let i = 0; i < facadeMaterials.length; i++) {
       facadeMaterials[i].emissiveIntensity = preset.windowGlow * (i === 5 ? 0.92 : 1.08);
@@ -2627,6 +2683,7 @@ export function buildCityScene(
     cloudMat.color.setHex(preset.isNight ? 0x1e2c4d : preset.id === 'sunset' ? 0xffcfb3 : 0xffffff);
     cloudMat.opacity = preset.isNight ? 0.25 : 0.88;
     shadowMat.color.set(preset.fogColor);
+    setVolumetricMood(preset.id);
   };
 
   const applyGraphicsConfig = (cfg: GraphicsQualityConfig): void => {
@@ -2678,6 +2735,11 @@ export function buildCityScene(
         contactAoMeshes[i].visible = cfg.enableContactAO;
       }
     }
+
+    if (cfg.quality !== currentMetroVolumetricQuality) {
+      currentMetroVolumetricQuality = cfg.quality;
+      syncMetroVolumetricBeams();
+    }
   };
 
   return {
@@ -2692,6 +2754,7 @@ export function buildCityScene(
     setBoundaryIntensity,
     setUnlockedRadius,
     applyLightingMood,
+    setVolumetricMood,
     applyGraphicsConfig,
     dispose: () => {
       for (const d of disposables) d.dispose();

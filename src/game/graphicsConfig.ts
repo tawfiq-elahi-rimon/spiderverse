@@ -23,6 +23,7 @@ export interface GraphicsQualityConfig {
   enableSubsurfaceGlow: boolean;
   enableVolumetricLight: boolean;
   enableMotionBlur: boolean;
+  enableSelectiveBloom: boolean;
   enableFilmicColorGrade: boolean;
   particleScale: number;
 }
@@ -54,6 +55,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     enableSubsurfaceGlow: true,
     enableVolumetricLight: true,
     enableMotionBlur: true,
+    enableSelectiveBloom: true,
     enableFilmicColorGrade: true,
     particleScale: 1.0,
   },
@@ -80,6 +82,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     enableSubsurfaceGlow: true,
     enableVolumetricLight: false,
     enableMotionBlur: false,
+    enableSelectiveBloom: false,
     enableFilmicColorGrade: true,
     particleScale: 0.65,
   },
@@ -106,6 +109,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsQualityConfig> = 
     enableSubsurfaceGlow: false,
     enableVolumetricLight: false,
     enableMotionBlur: false,
+    enableSelectiveBloom: false,
     enableFilmicColorGrade: false,
     particleScale: 0.35,
   },

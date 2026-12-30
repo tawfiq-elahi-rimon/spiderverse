@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createVolumetricBeamGeometry, createVolumetricBeamMaterial } from './volumetricLight';
 
 /**
  * Stylized low-poly aircraft. Model space: nose toward +Z, +Y up, +X is the pilot's left.
@@ -73,6 +74,7 @@ export interface AircraftModel {
   propeller: THREE.Object3D | null;
   strobe: THREE.Object3D;
   lights: THREE.Object3D;
+  landingBeam: THREE.Mesh;
   hitBoxes: HitBox[];
   setOpacity: (opacity: number) => void;
 }
@@ -123,7 +125,10 @@ function tube(front: number, back: number, len: number, x: number, y: number, z:
     .translate(x, y, z);
 }
 
-export function createAircraftModel(kind: AircraftKind): AircraftModel {
+export function createAircraftModel(
+  kind: AircraftKind,
+  sharedLandingBeamMat?: THREE.ShaderMaterial,
+): AircraftModel {
   const spec = AIRCRAFT_SPECS[kind];
   const { length: L, radius: R, axisY: Y, halfSpan: S } = spec;
   const parts = emptyParts();
@@ -341,6 +346,34 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
   lights.add(strobe);
   root.add(lights);
 
+  // Volumetric nose landing-light beam (enabled only during approach/rollout/takeoff & gear-down climb)
+  const beamGeo = createVolumetricBeamGeometry(
+    Math.max(0.24, R * 0.18),
+    Math.max(2.6, R * 2.1),
+    Math.max(26, R * 20),
+    16,
+    'z',
+  );
+  const beamMat =
+    sharedLandingBeamMat ??
+    createVolumetricBeamMaterial({
+      color: 0xffe5b0,
+      opacity: 0.44,
+      intensity: 0.28,
+      edgePower: 1.7,
+      lengthPower: 1.8,
+      sourceFade: 0.035,
+      nearFadeStart: 3.0,
+      nearFadeEnd: 12.0,
+    });
+  const landingBeam = new THREE.Mesh(beamGeo, beamMat);
+  landingBeam.position.set(0, Y - R * 0.7, 0.4 * L + 0.12);
+  landingBeam.rotation.x = 0.20;
+  landingBeam.renderOrder = 9;
+  landingBeam.frustumCulled = false;
+  landingBeam.visible = false;
+  root.add(landingBeam);
+
   const hitBoxes: HitBox[] = [
     { cx: 0, cy: Y, cz: -0.04 * L, hx: R, hy: R, hz: 0.5 * L },
     { cx: 0, cy: tipY * 0.5 + wingY * 0.5, cz: (0.03 - sweep / 2) * L, hx: S, hy: S * dihedral * 0.5 + wingThick, hz: (0.11 + sweep / 2) * L },
@@ -375,5 +408,5 @@ export function createAircraftModel(kind: AircraftKind): AircraftModel {
     lights.visible = opacity > 0.5;
   };
 
-  return { kind, root, gear, propeller, strobe, lights, hitBoxes, decks, setOpacity };
+  return { kind, root, gear, propeller, strobe, lights, landingBeam, hitBoxes, decks, setOpacity };
 }

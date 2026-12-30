@@ -14,7 +14,6 @@ import {
   BUILTIN_COURSES,
   DHAKA_CENTER,
   DHAKA_LEVEL0_RADIUS_M,
-  loadBestTimes,
   SKY_PRESET_ORDER,
 } from './game/courses';
 import { loadGraphicsQuality } from './game/graphicsConfig';
@@ -149,7 +148,6 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
   const [playerProgress, setPlayerProgress] = useState<PlayerProgress>(() => loadPlayerProgress());
   const [ownedSkins, setOwnedSkins] = useState<SkinId[]>(() => loadPlayerProgress().ownedSkins);
-  const [bestTimes, setBestTimes] = useState<Partial<Record<CourseId, number>>>(() => loadBestTimes());
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [defeatSummary, setDefeatSummary] = useState<DefeatSummary | null>(null);
   const [customCheckpointCount, setCustomCheckpointCount] = useState(0);
@@ -201,7 +199,6 @@ export default function App() {
       onCourseComplete: (summary) => {
         setDefeatSummary(null);
         setRunSummary(summary);
-        setBestTimes(loadBestTimes());
         setPhase('gameover');
       },
       onPlayerDefeated: (summary) => {
@@ -260,8 +257,8 @@ export default function App() {
   );
 
   const handlePlayNow = useCallback(() => {
-    launchCourse(courseId);
-  }, [courseId, launchCourse]);
+    launchCourse('freeroam');
+  }, [launchCourse]);
 
   const handleResume = useCallback(() => {
     setShowZonesModal(false);
@@ -605,9 +602,7 @@ export default function App() {
       {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop, Abilities, or Threat Board is open) */}
       {phase === 'title' && !showSuitShop && !showAbilitiesModal && !showThreatBoard && (
         <TitleOverlay
-          selectedCourse={courseId}
           skyPresetId={skyPresetId}
-          bestTimes={bestTimes}
           playerLevel={hud.playerLevel}
           playerXp={hud.playerXp}
           playerCoins={hud.playerCoins}
@@ -616,8 +611,6 @@ export default function App() {
           equippedSkinId={hud.equippedSkinId}
           unlockedRadiusKm={hud.unlockedRadiusM / 1000}
           muted={muted}
-          onSelectCourse={handleSelectCourse}
-          onLaunchCourse={launchCourse}
           onPlayNow={handlePlayNow}
           onSelectSky={handleSelectSky}
           onOpenSuitShop={() => setShowSuitShop(true)}
