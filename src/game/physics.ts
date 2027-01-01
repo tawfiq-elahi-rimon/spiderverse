@@ -3,6 +3,12 @@ import {
   getCorridorCenterX,
   isInsideWater,
 } from './courses';
+import {
+  WATER_SURFACE_Y,
+  computeLakeBedY,
+  computeLakeDepthM,
+  computeWaterMovementInfo,
+} from './gameplayUpgrades';
 import type {
   BuildingBox,
   Checkpoint,
@@ -106,6 +112,9 @@ export function createInitialPlayerState(
     timeSinceDamage: 10,
     grounded: true,
     inWater: false,
+    waterDepthM: 0,
+    waterMode: 'dry',
+    suitWetness: 0,
     wallClimbing: false,
     wallRunMode: 'none',
     wallClinging: false,
@@ -119,6 +128,8 @@ export function createInitialPlayerState(
     stoppingIntensity: 0,
     meleeComboStep: 0,
     meleeAnimTimer: 0,
+    meleeChargeNorm: 0,
+    meleeChargeFull: false,
     webShootAnimTimer: 0,
     steerBank: 0,
     knockbackTimer: 0,
@@ -351,7 +362,7 @@ export function getBaseFloorHeight(x: number, z: number, currentY = 0): number {
     }
   }
   if (isInsideWater(x, z)) {
-    return PHYSICS.waterBedY;
+    return computeLakeBedY(x, z);
   }
   return 0;
 }
@@ -794,32 +805,80 @@ export function stepPlayerSimulation(
       dt,
     );
   } else if (state.inWater) {
-    // Realistic water sinking & underwater drag in Agargaon Lake
-    state.vel.y -= PHYSICS.waterSinkGravity * dt;
-    if (wishMag > 0.08) {
-      state.vel.x += wishX * 14 * dt;
-      state.vel.z += wishZ * 14 * dt;
-    }
-    const waterDrag = Math.exp(-3.4 * dt);
-    state.vel.x *= waterDrag;
-    state.vel.z *= waterDrag;
-    state.vel.y *= Math.exp(-2.6 * dt);
+    // Realistic Agargaon Lake bathymetry:
+    // 0m..8m from water edge -> upright wading on sloped lakebed (0.82x movement drag)
+    // Deep water (depth >= 1.35m) -> smooth buoyant floating/swimming at chest level (head & shoulders above waterline)
+    const depthM = computeLakeDepthM(state.pos.x, state.pos.z);
+    const waterInfo = computeWaterMovementInfo(depthM);
+    state.waterDepthM = depthM;
+    state.waterMode = waterInfo.mode;
 
-    state.pos.x += state.vel.x * dt;
-    state.pos.y += state.vel.y * dt;
-    state.pos.z += state.vel.z * dt;
-
-    // Clamp at submerged lakebed floor
-    if (state.pos.y < PHYSICS.waterBedY) {
-      state.pos.y = PHYSICS.waterBedY;
-      state.vel.y = Math.max(0, state.vel.y);
-    }
-
-    // Exiting lake boundary onto grassy shoreline
-    if (!isInsideWater(state.pos.x, state.pos.z) && state.pos.y > -1.2) {
+    if (waterInfo.mode === 'dry') {
+      // Smooth exit back onto grassy Agargaon park shoreline
       state.inWater = false;
+      state.waterDepthM = 0;
+      state.waterMode = 'dry';
       state.pos.y = Math.max(0, state.pos.y);
+      state.vel.y = Math.max(0, state.vel.y);
+      state.grounded = true;
       events.waterSplash = true;
+    } else if (waterInfo.mode === 'wading') {
+      // Upright wading on sloped lakebed with natural 0.82x movement drag
+      const baseSpeed = input.walk
+        ? PHYSICS.walkSpeed
+        : input.sprint
+          ? PHYSICS.sprintSpeed
+          : PHYSICS.runSpeed;
+      const maxWadeSpeed = baseSpeed * waterInfo.speedMult * speedSlowMult;
+      if (wishMag > 0.08) {
+        const targetVx = wishX * maxWadeSpeed;
+        const targetVz = wishZ * maxWadeSpeed;
+        const accelAlpha = 1 - Math.exp(-9.5 * dt);
+        state.vel.x += (targetVx - state.vel.x) * accelAlpha;
+        state.vel.z += (targetVz - state.vel.z) * accelAlpha;
+        state.stridePhase += dt * horizontalSpeed(state.vel) * 0.42;
+      } else {
+        const wadeFriction = Math.exp(-8.5 * dt);
+        state.vel.x *= wadeFriction;
+        state.vel.z *= wadeFriction;
+      }
+      state.pos.x += state.vel.x * dt;
+      state.pos.z += state.vel.z * dt;
+      const nextDepth = computeLakeDepthM(state.pos.x, state.pos.z);
+      const bedY = WATER_SURFACE_Y - nextDepth;
+      state.pos.y += (bedY - state.pos.y) * Math.min(1, dt * 14);
+      state.vel.y = 0;
+      state.grounded = true;
+    } else {
+      // Deep water (>= 1.35m): buoyant surface swimming / treading right at waterline (feet ~ -1.15m, head cleanly above!)
+      const swimAccel = 18 * speedSlowMult;
+      if (wishMag > 0.08) {
+        state.vel.x += wishX * swimAccel * dt;
+        state.vel.z += wishZ * swimAccel * dt;
+        state.stridePhase += dt * Math.max(3.5, horizontalSpeed(state.vel) * 0.55);
+      }
+      const waterDrag = Math.exp(-3.1 * dt);
+      state.vel.x *= waterDrag;
+      state.vel.z *= waterDrag;
+
+      // Smooth spring buoyancy toward surface treading level (with subtle gentle wave bob)
+      const bobY = Math.sin(simTime * 2.6) * 0.045;
+      const targetY = waterInfo.targetFootY + bobY;
+      const buoyancyForce = (targetY - state.pos.y) * 9.5;
+      state.vel.y += buoyancyForce * dt;
+      state.vel.y *= Math.exp(-4.6 * dt);
+
+      state.pos.x += state.vel.x * dt;
+      state.pos.y += state.vel.y * dt;
+      state.pos.z += state.vel.z * dt;
+
+      // Never sink below sloped lakebed floor
+      const bedY = computeLakeBedY(state.pos.x, state.pos.z);
+      if (state.pos.y < bedY) {
+        state.pos.y = bedY;
+        state.vel.y = Math.max(0, state.vel.y);
+      }
+      state.grounded = false;
     }
   } else if (state.swinging && state.anchor) {
     state.vel.y -= PHYSICS.gravity * dt;
@@ -1236,18 +1295,28 @@ export function stepPlayerSimulation(
   // Water Entry Detection (Agargaon / Taltola Lake) + Ground & Elevated MRT-6 Deck Check
   if (!landedThisStep && !state.inWater && !inTrainCarry && !state.wallClinging) {
     const overWater = isInsideWater(state.pos.x, state.pos.z);
-    if (overWater && state.pos.y <= PHYSICS.waterSurfaceY && state.vel.y <= 0.5 && !state.swinging) {
-      // Splash right through the water surface and sink realistically!
-      state.inWater = true;
-      state.grounded = false;
-      state.diving = false;
-      state.wallClimbing = false;
-      state.wallRunMode = 'none';
-      state.vel.x *= 0.45;
-      state.vel.z *= 0.45;
-      state.vel.y = Math.max(-7.5, Math.min(-2.2, state.vel.y * 0.28));
-      events.waterSplash = true;
+    if (overWater && state.pos.y <= PHYSICS.waterSurfaceY + 0.04 && state.vel.y <= 0.5 && !state.swinging) {
+      const entryDepth = computeLakeDepthM(state.pos.x, state.pos.z);
+      const entryInfo = computeWaterMovementInfo(entryDepth);
+      if (entryInfo.mode !== 'dry') {
+        state.inWater = true;
+        state.waterDepthM = entryDepth;
+        state.waterMode = entryInfo.mode;
+        state.grounded = entryInfo.mode === 'wading';
+        state.diving = false;
+        state.wallClimbing = false;
+        state.wallRunMode = 'none';
+        state.vel.x *= entryInfo.mode === 'wading' ? 0.82 : 0.48;
+        state.vel.z *= entryInfo.mode === 'wading' ? 0.82 : 0.48;
+        state.vel.y =
+          entryInfo.mode === 'wading'
+            ? 0
+            : Math.max(-5.5, Math.min(-1.8, state.vel.y * 0.25));
+        events.waterSplash = true;
+      }
     } else {
+      state.waterDepthM = 0;
+      state.waterMode = 'dry';
       const floorY = getBaseFloorHeight(state.pos.x, state.pos.z, state.pos.y);
 
       let supportedOnRoof = false;
@@ -1303,7 +1372,7 @@ export function stepPlayerSimulation(
 
   // --- SOLID REAL-TIME DHAKA METRO RAIL (MRT-6) COLLISION + 2-3s STOPPING + FORWARD PUSHING ---
   const stopHeld =
-    Boolean(input.stopHeld) &&
+    Boolean(input.stopHeld || (state.pos.y >= 13.0 && state.pos.y <= 17.0 && (input.swingHeld || input.webShotJustPressed))) &&
     !inKnockback &&
     !inTrainCarry &&
     !state.swinging &&

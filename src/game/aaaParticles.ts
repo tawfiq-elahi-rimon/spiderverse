@@ -60,8 +60,14 @@ export interface AAAParticleSystem {
   /** Crisp white web-mist micro-burst at wrist launcher or anchor contact point. */
   emitWebBurst: (x: number, y: number, z: number, isAnchor?: boolean) => void;
 
-  /** Bright white-teal water spray droplets & mist ring on Agargaon Lake plunge. */
+  /** Subtle concentric water ripple rings + crisp fine water droplets on Agargaon Lake entry/wading. */
   emitWaterSplash: (x: number, y: number, z: number, strength?: number) => void;
+
+  /** Subtle flat concentric expanding surface ripple ring at Agargaon Lake waterline (max 24 pooled). */
+  emitWaterRipple: (x: number, z: number, startRadius?: number, maxRadius?: number, surfaceY?: number) => void;
+
+  /** High-Graphics-Only downward water drip droplet detaching from Spider-Man's wet suit (max 28 pooled). */
+  emitSuitDrip: (x: number, y: number, z: number, velX?: number, velZ?: number) => void;
 
   /** Continuous bright water skim spray when swinging within 6m over Agargaon Lake. */
   emitWaterSkimSpray: (
@@ -81,6 +87,17 @@ export interface AAAParticleSystem {
     z: number,
     heavy?: boolean,
     accentHex?: number | string,
+  ) => void;
+
+  /** Expanding 3D kinetic shockwave / villain parry block spark ring (pooled, 0 lights). */
+  emitImpactRing: (
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number | string,
+    maxRadius?: number,
+    durationSec?: number,
+    horizontal?: boolean,
   ) => void;
 
   /** Soft volumetric runway touchdown tire smoke puffs. */
@@ -716,11 +733,70 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
 
   const textures = createParticleTextureAtlas();
   const puffPool = createPointRingPool(460, textures.puff, false, 10);
-  const dropletPool = createPointRingPool(280, textures.droplet, false, 11);
+  const dropletPool = createPointRingPool(40, textures.droplet, false, 11);
+  const suitDripPool = createPointRingPool(28, textures.droplet, false, 11);
   const sparkPool = createPointRingPool(360, textures.spark, true, 12);
   const streakPool = createStreakRingPool(220, textures.streak);
 
-  group.add(puffPool.points, dropletPool.points, sparkPool.points, streakPool.mesh);
+  // Pooled flat concentric expanding water surface ripple rings (max 24 active, waterLevel + 0.02, opacity 0.28 -> 0.0)
+  const RIPPLE_CAP = 24;
+  const rippleGeo = new THREE.RingGeometry(0.84, 1.0, 28);
+  rippleGeo.rotateX(-Math.PI / 2);
+  const rippleMeshes: THREE.Mesh[] = [];
+  const rippleMats: THREE.MeshBasicMaterial[] = [];
+  const rippleAge = new Float32Array(RIPPLE_CAP);
+  const rippleLife = new Float32Array(RIPPLE_CAP);
+  const rippleStartR = new Float32Array(RIPPLE_CAP);
+  const rippleMaxR = new Float32Array(RIPPLE_CAP);
+  rippleLife.fill(1);
+  rippleAge.fill(2);
+  let rippleCursor = 0;
+  for (let i = 0; i < RIPPLE_CAP; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xdcf5ff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(rippleGeo, mat);
+    m.visible = false;
+    m.renderOrder = 9;
+    rippleMeshes.push(m);
+    rippleMats.push(mat);
+    group.add(m);
+  }
+
+  // Pooled 3D expanding combat shockwave / block spark rings (max 8 active, zero GC)
+  const IMPACT_RING_CAP = 8;
+  const impactRingGeo = new THREE.RingGeometry(0.76, 1.0, 28);
+  const impactRingMeshes: THREE.Mesh[] = [];
+  const impactRingMats: THREE.MeshBasicMaterial[] = [];
+  const impactRingAge = new Float32Array(IMPACT_RING_CAP);
+  const impactRingLife = new Float32Array(IMPACT_RING_CAP);
+  const impactRingMaxR = new Float32Array(IMPACT_RING_CAP);
+  const impactRingHoriz = new Uint8Array(IMPACT_RING_CAP);
+  impactRingLife.fill(1);
+  impactRingAge.fill(2);
+  let impactRingCursor = 0;
+  for (let i = 0; i < IMPACT_RING_CAP; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(impactRingGeo, mat);
+    m.visible = false;
+    m.renderOrder = 15;
+    impactRingMeshes.push(m);
+    impactRingMats.push(mat);
+    group.add(m);
+  }
+
+  group.add(puffPool.points, dropletPool.points, suitDripPool.points, sparkPool.points, streakPool.mesh);
 
   let particleScale = initialParticleScale;
   let windAccum = 0;
@@ -1050,59 +1126,115 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     }
   };
 
-  const emitWaterSplash: AAAParticleSystem['emitWaterSplash'] = (x, y, z, strength = 1.0) => {
-    const droplets = scaleCount(Math.round(24 * strength), true);
-    const mist = scaleCount(Math.round(10 * strength), true);
+  const emitWaterRipple: AAAParticleSystem['emitWaterRipple'] = (
+    x,
+    z,
+    startRadius = 0.48,
+    maxRadius = 3.4,
+    surfaceY = 0.08,
+  ) => {
+    if (particleScale <= 0) return;
+    const idx = rippleCursor;
+    rippleCursor = (idx + 1) % RIPPLE_CAP;
+    rippleAge[idx] = 0;
+    rippleLife[idx] = 0.95 + Math.random() * 0.45;
+    rippleStartR[idx] = startRadius;
+    rippleMaxR[idx] = maxRadius;
+    const m = rippleMeshes[idx];
+    m.position.set(x, surfaceY + 0.02, z);
+    m.scale.setScalar(startRadius);
+    m.visible = true;
+    rippleMats[idx].opacity = 0.28;
+  };
 
+  const emitSuitDrip: AAAParticleSystem['emitSuitDrip'] = (
+    x,
+    y,
+    z,
+    velX = 0,
+    velZ = 0,
+  ) => {
+    if (particleScale <= 0) return;
+    spawnPointParticle(
+      suitDripPool,
+      x,
+      y,
+      z,
+      velX * 0.18 + (Math.random() - 0.5) * 0.35,
+      -0.4 - Math.random() * 0.8,
+      velZ * 0.18 + (Math.random() - 0.5) * 0.35,
+      0.84,
+      0.95,
+      1.0,
+      0.08 + Math.random() * 0.05,
+      0.06,
+      0.58,
+      0.42 + Math.random() * 0.28,
+      14.5,
+      0.4,
+      0,
+      0.04,
+    );
+  };
+
+  const emitImpactRing: AAAParticleSystem['emitImpactRing'] = (
+    x,
+    y,
+    z,
+    colorHex,
+    maxRadius = 5.5,
+    durationSec = 0.36,
+    horizontal = false,
+  ) => {
+    const idx = impactRingCursor;
+    impactRingCursor = (idx + 1) % IMPACT_RING_CAP;
+    impactRingAge[idx] = 0;
+    impactRingLife[idx] = Math.max(0.14, durationSec);
+    impactRingMaxR[idx] = maxRadius;
+    impactRingHoriz[idx] = horizontal ? 1 : 0;
+    const m = impactRingMeshes[idx];
+    m.position.set(x, y, z);
+    m.scale.setScalar(0.35);
+    if (horizontal) {
+      m.rotation.set(-Math.PI / 2, 0, 0);
+    }
+    impactRingMats[idx].color.set(colorHex);
+    impactRingMats[idx].opacity = 0.85;
+    m.visible = true;
+  };
+
+  const emitWaterSplash: AAAParticleSystem['emitWaterSplash'] = (x, y, z, strength = 1.0) => {
+    const s = Math.max(0.35, Math.min(1.6, strength));
+    // Spawn 2 staggered flat concentric surface ripple rings (replaces blocky white circle puffs!)
+    emitWaterRipple(x, z, 0.42, 2.8 + s * 1.4, y);
+    emitWaterRipple(x, z, 0.22, 1.8 + s * 0.9, y);
+
+    // Fine crisp translucent water droplets with clean gravity arcs (max 40 pooled)
+    const droplets = Math.min(18, scaleCount(Math.round(14 * s), true));
     for (let i = 0; i < droplets; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const outSpd = (3.5 + Math.random() * 8.5) * strength;
-      const upSpd = (5.5 + Math.random() * 9.5) * strength;
+      const outSpd = (2.4 + Math.random() * 5.2) * s;
+      const upSpd = (3.8 + Math.random() * 6.2) * s;
       const bright = Math.random();
       spawnPointParticle(
         dropletPool,
-        x + Math.cos(ang) * 0.5,
-        y + 0.15,
-        z + Math.sin(ang) * 0.5,
+        x + Math.cos(ang) * 0.35,
+        y + 0.08,
+        z + Math.sin(ang) * 0.35,
         Math.cos(ang) * outSpd,
         upSpd,
         Math.sin(ang) * outSpd,
-        0.78 + bright * 0.22,
+        0.82 + bright * 0.16,
         0.95 + bright * 0.05,
-        0.98,
-        0.38 + Math.random() * 0.35,
-        0.95 + Math.random() * 0.55,
-        0.84,
-        0.55 + Math.random() * 0.45,
+        1.0,
+        0.13 + Math.random() * 0.12,
+        0.1 + Math.random() * 0.08,
+        0.62,
+        0.38 + Math.random() * 0.32,
         18.5,
-        0.9,
-        (Math.random() - 0.5) * 2.5,
-        0.06,
-      );
-    }
-
-    for (let i = 0; i < mist; i++) {
-      const ang = (i / mist) * Math.PI * 2 + Math.random() * 0.4;
-      const spd = (4.2 + Math.random() * 4.5) * strength;
-      spawnPointParticle(
-        puffPool,
-        x + Math.cos(ang) * 0.6,
-        y + 0.2,
-        z + Math.sin(ang) * 0.6,
-        Math.cos(ang) * spd,
-        1.4 + Math.random() * 2.4,
-        Math.sin(ang) * spd,
-        0.82,
-        0.95,
-        0.96,
-        1.3,
-        4.2 + Math.random() * 1.8,
-        0.42,
-        0.65 + Math.random() * 0.35,
-        1.2,
-        2.4,
-        (Math.random() - 0.5) * 1.4,
-        0.1,
+        0.75,
+        (Math.random() - 0.5) * 1.8,
+        0.04,
       );
     }
   };
@@ -1121,9 +1253,9 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     if (horizSpeed < 8) return;
 
     const proximity = 1 - heightAboveWater / 6.2;
-    const rate = (22 + proximity * 42) * particleScale;
+    const rate = (16 + proximity * 28) * particleScale;
     skimAccum += rate * dt;
-    const count = Math.min(6, Math.floor(skimAccum));
+    const count = Math.min(4, Math.floor(skimAccum));
     if (count <= 0) return;
     skimAccum -= count;
 
@@ -1132,52 +1264,32 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     const sideX = -dirZ;
     const sideZ = dirX;
 
+    // Subtle concentric wake ripple beneath low skim
+    emitWaterRipple(x, z, 0.55, 2.8 + proximity * 1.4, surfaceY);
+
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? 1 : -1;
-      const spread = (1.5 + Math.random() * 4.2) * side;
+      const spread = (1.4 + Math.random() * 3.4) * side;
       spawnPointParticle(
         dropletPool,
-        x + sideX * side * (0.4 + Math.random() * 0.8),
-        surfaceY + 0.12,
-        z + sideZ * side * (0.4 + Math.random() * 0.8),
-        -dirX * (horizSpeed * 0.22) + sideX * spread,
-        2.6 + Math.random() * (4.2 * proximity + 1.5),
-        -dirZ * (horizSpeed * 0.22) + sideZ * spread,
-        0.82,
+        x + sideX * side * (0.35 + Math.random() * 0.6),
+        surfaceY + 0.08,
+        z + sideZ * side * (0.35 + Math.random() * 0.6),
+        -dirX * (horizSpeed * 0.2) + sideX * spread,
+        2.0 + Math.random() * (3.4 * proximity + 1.2),
+        -dirZ * (horizSpeed * 0.2) + sideZ * spread,
+        0.84,
         0.96,
-        0.99,
-        0.35 + Math.random() * 0.28,
-        1.15,
-        0.75 * (0.45 + proximity * 0.55),
-        0.42 + Math.random() * 0.28,
-        13.5,
-        1.4,
-        (Math.random() - 0.5) * 2.0,
-        0.08,
+        1.0,
+        0.12 + Math.random() * 0.1,
+        0.14,
+        0.58 * (0.45 + proximity * 0.55),
+        0.34 + Math.random() * 0.22,
+        14.5,
+        1.1,
+        (Math.random() - 0.5) * 1.6,
+        0.05,
       );
-
-      if (i % 2 === 0) {
-        spawnPointParticle(
-          puffPool,
-          x + sideX * side * 0.7,
-          surfaceY + 0.16,
-          z + sideZ * side * 0.7,
-          -dirX * (horizSpeed * 0.12) + sideX * spread * 0.7,
-          1.0 + Math.random() * 1.4,
-          -dirZ * (horizSpeed * 0.12) + sideZ * spread * 0.7,
-          0.86,
-          0.96,
-          0.98,
-          1.1,
-          3.2,
-          0.32 * (0.4 + proximity * 0.6),
-          0.52 + Math.random() * 0.24,
-          0.4,
-          2.2,
-          (Math.random() - 0.5) * 1.4,
-          0.12,
-        );
-      }
     }
   };
 
@@ -1683,8 +1795,51 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     const pointScale = Math.max(260, viewportHeight * 0.62);
     updatePointRingPool(puffPool, safeDt, pointScale);
     updatePointRingPool(dropletPool, safeDt, pointScale);
+    updatePointRingPool(suitDripPool, safeDt, pointScale);
     updatePointRingPool(sparkPool, safeDt, pointScale);
     updateStreaks(safeDt, cameraPos);
+
+    // Update pooled concentric water surface ripple rings
+    for (let i = 0; i < RIPPLE_CAP; i++) {
+      const a = rippleAge[i];
+      const l = rippleLife[i];
+      if (a >= l) continue;
+      const nextAge = a + safeDt;
+      rippleAge[i] = nextAge;
+      const m = rippleMeshes[i];
+      if (nextAge >= l) {
+        m.visible = false;
+        rippleMats[i].opacity = 0;
+        continue;
+      }
+      const t = nextAge / l;
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const radius = rippleStartR[i] + (rippleMaxR[i] - rippleStartR[i]) * easeOut;
+      m.scale.setScalar(radius);
+      rippleMats[i].opacity = 0.28 * (1 - t);
+    }
+
+    // Update pooled combat shockwave & block spark rings
+    for (let i = 0; i < IMPACT_RING_CAP; i++) {
+      const a = impactRingAge[i];
+      const l = impactRingLife[i];
+      if (a >= l) continue;
+      const nextAge = a + safeDt;
+      impactRingAge[i] = nextAge;
+      const m = impactRingMeshes[i];
+      if (nextAge >= l) {
+        m.visible = false;
+        impactRingMats[i].opacity = 0;
+        continue;
+      }
+      const t = nextAge / l;
+      const easeOut = 1 - (1 - t) * (1 - t);
+      m.scale.setScalar(0.35 + impactRingMaxR[i] * easeOut);
+      if (impactRingHoriz[i] === 0) {
+        m.lookAt(cameraPos);
+      }
+      impactRingMats[i].opacity = 0.85 * (1 - t);
+    }
   };
 
   const dispose = (): void => {
@@ -1692,11 +1847,17 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     puffPool.material.dispose();
     dropletPool.geometry.dispose();
     dropletPool.material.dispose();
+    suitDripPool.geometry.dispose();
+    suitDripPool.material.dispose();
     sparkPool.geometry.dispose();
     sparkPool.material.dispose();
     streakPool.geometry.dispose();
     streakPool.material.dispose();
     streakPool.mesh.dispose();
+    rippleGeo.dispose();
+    for (let i = 0; i < rippleMats.length; i++) rippleMats[i].dispose();
+    impactRingGeo.dispose();
+    for (let i = 0; i < impactRingMats.length; i++) impactRingMats[i].dispose();
     textures.dispose();
     group.clear();
   };
@@ -1711,12 +1872,13 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     getStats: () => ({
       activePuffs: puffPool.activeCount,
       activeSparks: sparkPool.activeCount,
-      activeDroplets: dropletPool.activeCount,
+      activeDroplets: dropletPool.activeCount + suitDripPool.activeCount,
       activeStreaks: streakPool.activeCount,
       totalActive:
         puffPool.activeCount +
         sparkPool.activeCount +
         dropletPool.activeCount +
+        suitDripPool.activeCount +
         streakPool.activeCount,
       particleScale,
     }),
@@ -1726,8 +1888,11 @@ export function createAAAParticleSystem(initialParticleScale = 1.0): AAAParticle
     emitTakeoffDust,
     emitWebBurst,
     emitWaterSplash,
+    emitWaterRipple,
+    emitSuitDrip,
     emitWaterSkimSpray,
     emitCombatHit,
+    emitImpactRing,
     emitTireSmoke,
     emitContrail,
     emitRotorDownwash,

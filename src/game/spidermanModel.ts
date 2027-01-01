@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { computeWetSuitMaterialParams } from './gameplayUpgrades';
 import { DEFAULT_SKIN_ID, getSkinById } from './skins';
 import { applyCharacterRimGlow } from './subsurfaceRim';
 import type { PlayerSimState, SkinId } from './types';
@@ -9,6 +10,7 @@ export interface SpiderManRig {
   rightHandTip: THREE.Object3D;
   setSkin: (skinId: SkinId) => void;
   getSkin: () => SkinId;
+  setSuitWetness: (wetness: number) => void;
   updatePose: (state: PlayerSimState, simTime: number, dt: number) => void;
   dispose: () => void;
 }
@@ -1539,7 +1541,96 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     heavyArmorGroup.visible = skin.hasHeavyArmorPlates;
     leftArm.pauldron.visible = skin.hasHeavyArmorPlates;
     rightArm.pauldron.visible = skin.hasHeavyArmorPlates;
+
+    // Cache dry base PBR values so High-Graphics wet suit modulation applies cleanly in-place (0 allocations)
+    dryBaseColors.torso.copy(torsoMat.color);
+    dryBaseColors.limb.copy(limbMat.color);
+    dryBaseColors.primary.copy(primaryMat.color);
+    dryBaseColors.secondary.copy(secondaryMat.color);
+    dryBaseColors.head.copy(headMat.color);
+    dryBaseColors.armor.copy(armorMat.color);
+    dryBaseRoughness.torso = torsoMat.roughness;
+    dryBaseRoughness.limb = limbMat.roughness;
+    dryBaseRoughness.primary = primaryMat.roughness;
+    dryBaseRoughness.secondary = secondaryMat.roughness;
+    dryBaseRoughness.head = headMat.roughness;
+    dryBaseRoughness.armor = armorMat.roughness;
+    dryBaseEnv.torso = torsoMat.envMapIntensity;
+    dryBaseEnv.limb = limbMat.envMapIntensity;
+    dryBaseEnv.primary = primaryMat.envMapIntensity;
+    dryBaseEnv.secondary = secondaryMat.envMapIntensity;
+    dryBaseEnv.head = headMat.envMapIntensity;
+    dryBaseEnv.armor = armorMat.envMapIntensity;
+    appliedWetness = -1;
+    setSuitWetness(currentWetness);
   };
+
+  // Pre-allocated dry base PBR caches for zero-GC High-Graphics Wet Suit modulation
+  const dryBaseColors = {
+    torso: new THREE.Color(1, 1, 1),
+    limb: new THREE.Color(1, 1, 1),
+    primary: new THREE.Color(1, 1, 1),
+    secondary: new THREE.Color(1, 1, 1),
+    head: new THREE.Color(1, 1, 1),
+    armor: new THREE.Color(1, 1, 1),
+  };
+  const dryBaseRoughness = { torso: 0.45, limb: 0.45, primary: 0.4, secondary: 0.45, head: 0.4, armor: 0.35 };
+  const dryBaseEnv = { torso: 1, limb: 1, primary: 1, secondary: 1, head: 1, armor: 1 };
+  let currentWetness = 0;
+  let appliedWetness = -1;
+
+  const setSuitWetness = (wetness: number): void => {
+    const w = Math.max(0, Math.min(1, wetness));
+    currentWetness = w;
+    if (Math.abs(w - appliedWetness) < 0.008) return;
+    appliedWetness = w;
+
+    const mod = (
+      mat: THREE.MeshStandardMaterial,
+      baseCol: THREE.Color,
+      baseR: number,
+      baseE: number,
+    ) => {
+      const p = computeWetSuitMaterialParams(baseR, baseE, w);
+      mat.roughness = p.roughness;
+      mat.envMapIntensity = p.envMapIntensity;
+      mat.color.copy(baseCol).multiplyScalar(p.albedoMult);
+    };
+    mod(torsoMat, dryBaseColors.torso, dryBaseRoughness.torso, dryBaseEnv.torso);
+    mod(limbMat, dryBaseColors.limb, dryBaseRoughness.limb, dryBaseEnv.limb);
+    mod(primaryMat, dryBaseColors.primary, dryBaseRoughness.primary, dryBaseEnv.primary);
+    mod(secondaryMat, dryBaseColors.secondary, dryBaseRoughness.secondary, dryBaseEnv.secondary);
+    mod(headMat, dryBaseColors.head, dryBaseRoughness.head, dryBaseEnv.head);
+    mod(armorMat, dryBaseColors.armor, dryBaseRoughness.armor, dryBaseEnv.armor);
+  };
+
+  // Pre-allocated Cyan-White / Gold Kinetic Fist Swirl Aura for the 3.0s Charged Super Power Punch (0 lights, 0 GC!)
+  const chargeAuraGroup = new THREE.Group();
+  chargeAuraGroup.visible = false;
+  const chargeCoreGeo = new THREE.SphereGeometry(0.11, 12, 10);
+  const chargeRingGeo = new THREE.TorusGeometry(0.15, 0.022, 8, 18);
+  const chargeCoreMat = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const chargeRingMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  geometries.push(chargeCoreGeo, chargeRingGeo);
+  materials.push(chargeCoreMat, chargeRingMat);
+  const chargeCoreMesh = new THREE.Mesh(chargeCoreGeo, chargeCoreMat);
+  const chargeRingA = new THREE.Mesh(chargeRingGeo, chargeRingMat);
+  const chargeRingB = new THREE.Mesh(chargeRingGeo, chargeRingMat);
+  chargeRingB.rotation.x = Math.PI * 0.5;
+  chargeAuraGroup.add(chargeCoreMesh, chargeRingA, chargeRingB);
+  rightArm.handTip.add(chargeAuraGroup);
 
   applySkin(initialSkinId);
 
@@ -1770,18 +1861,19 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
       lAnkleZ = 0;
       rAnkleZ = 0;
     } else if (state.meleeAnimTimer > 0 && state.meleeComboStep > 0) {
-      // Dynamic 3-Hit Martial Arts Melee Combo + Aerial Uppercut!
+      // Dynamic 4-Hit Martial Arts Combo + 3.0s Charged Super Power Punch!
       const step = state.meleeComboStep;
-      const p = 1 - Math.min(1, state.meleeAnimTimer / 0.34);
+      const animDur = step >= 5 ? 0.44 : 0.34;
+      const p = 1 - Math.min(1, state.meleeAnimTimer / animDur);
       const snap = Math.sin(p * Math.PI);
       if (step === 1) {
-        // Left Jab
+        // Hit 1: Fast Left Jab
         bodyPitch = 0.22 * snap;
-        torsoYaw = -0.62 * snap;
+        torsoYaw = -0.65 * snap;
         hipsY = 0.89;
-        lShoulderX = -1.78 * snap;
+        lShoulderX = -1.82 * snap;
         lShoulderZ = -0.15;
-        lElbowX = -0.12;
+        lElbowX = -0.1;
         rShoulderX = -0.55;
         rShoulderZ = 0.38;
         rElbowX = -1.45;
@@ -1791,13 +1883,13 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
         rKneeX = 0.35;
         headYaw = 0.45 * snap;
       } else if (step === 2) {
-        // Heavy Right Cross / Hook
+        // Hit 2: Heavy Right Cross
         bodyPitch = 0.26 * snap;
-        torsoYaw = 0.78 * snap;
+        torsoYaw = 0.82 * snap;
         hipsY = 0.87;
-        rShoulderX = -1.65 * snap;
-        rShoulderZ = 0.42 * snap;
-        rElbowX = -0.68 * snap;
+        rShoulderX = -1.72 * snap;
+        rShoulderZ = 0.4 * snap;
+        rElbowX = -0.55 * snap;
         lShoulderX = -0.45;
         lShoulderZ = -0.45;
         lElbowX = -1.5;
@@ -1805,42 +1897,97 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
         rHipX = -0.42;
         lKneeX = 0.35;
         rKneeX = 0.62;
-        headYaw = -0.5 * snap;
+        headYaw = -0.52 * snap;
       } else if (step === 3) {
-        // Acrobatic Spinning Roundhouse Kick Finisher!
-        bodyPitch = -0.22 * snap;
-        bodyRoll = -0.55 * snap;
-        torsoYaw = 1.15 * snap;
+        // Hit 3: Spinning Roundhouse Kick (dynamic leg swing & hip rotation!)
+        bodyPitch = -0.24 * snap;
+        bodyRoll = -0.62 * snap;
+        torsoYaw = 1.38 * snap;
         hipsY = 0.96;
-        rHipX = -1.68 * snap;
-        rHipZ = 0.48 * snap;
-        rKneeX = 0.14;
-        lHipX = 0.12;
+        rHipX = -1.78 * snap;
+        rHipZ = 0.54 * snap;
+        rKneeX = 0.12;
+        lHipX = 0.14;
         lKneeX = 0.28;
-        lShoulderX = -0.75;
-        lShoulderZ = -0.82;
+        lShoulderX = -0.78;
+        lShoulderZ = -0.85;
         rShoulderX = 0.65;
         rShoulderZ = 0.72;
         lElbowX = -0.85;
         rElbowX = -0.85;
-        headYaw = -0.65 * snap;
-      } else {
-        // Aerial Uppercut Smash!
-        bodyPitch = -0.28 * snap;
-        torsoYaw = 0.58 * snap;
-        hipsY = 1.02;
-        rShoulderX = -2.65 * snap;
-        rShoulderZ = 0.2;
-        rElbowX = -0.35;
-        lShoulderX = 0.6;
-        lShoulderZ = -0.55;
+        headYaw = -0.68 * snap;
+      } else if (step === 4) {
+        // Hit 4: Acrobatic Flying Kick / Rising Uppercut Finisher!
+        bodyPitch = -0.34 * snap;
+        bodyRoll = 0.26 * snap;
+        torsoYaw = 0.72 * snap;
+        hipsY = 1.08 + 0.14 * snap;
+        rShoulderX = -2.62 * snap;
+        rShoulderZ = 0.22;
+        rElbowX = -0.3;
+        lShoulderX = 0.55;
+        lShoulderZ = -0.58;
         lElbowX = -0.95;
-        lHipX = -0.95;
-        rHipX = -0.28;
-        lKneeX = 1.38;
-        rKneeX = 0.65;
-        headPitch = -0.32;
+        lHipX = -1.42 * snap;
+        rHipX = -0.35;
+        lKneeX = 0.32;
+        rKneeX = 1.15;
+        headPitch = -0.34;
+      } else {
+        // Hit 5: FULL 3.0s CHARGED SUPER POWER PUNCH (explosive full-body right-fist surge!)
+        bodyPitch = 0.42 * snap;
+        torsoYaw = 1.12 * snap;
+        hipsY = 0.84;
+        rShoulderX = -1.96 * snap;
+        rShoulderZ = 0.14;
+        rElbowX = -0.06;
+        lShoulderX = 0.78 * snap;
+        lShoulderZ = -0.62;
+        lElbowX = -1.15;
+        lHipX = -0.62 * snap;
+        rHipX = 0.52 * snap;
+        lKneeX = 0.82 * snap;
+        rKneeX = 0.24;
+        headYaw = -0.75 * snap;
       }
+    } else if (state.meleeChargeNorm > 0.02) {
+      // Coiled Right-Fist Charge Stance (Left-Click held 0.25s..3.0s)
+      const c = Math.min(1, state.meleeChargeNorm);
+      const tremor = state.meleeChargeFull ? Math.sin(simTime * 48) * 0.05 : Math.sin(simTime * 24) * 0.02 * c;
+      bodyPitch = 0.22 * c;
+      torsoYaw = -0.78 * c + tremor;
+      hipsY = 0.88 - 0.04 * c;
+      // Right fist coiled tightly behind hip, ready to detonate forward
+      rShoulderX = 0.82 * c;
+      rShoulderZ = 0.58 * c;
+      rElbowX = -1.78 * c;
+      // Left guard arm aimed forward at target
+      lShoulderX = -1.28 * c;
+      lShoulderZ = -0.22;
+      lElbowX = -0.42;
+      lHipX = -0.36 * c;
+      rHipX = 0.28 * c;
+      lKneeX = 0.58 * c;
+      rKneeX = 0.48 * c;
+      headYaw = 0.55 * c;
+    } else if (state.inWater && state.waterMode === 'swimming') {
+      // Buoyant surface treading / swimming pose (head & shoulders cleanly above Agargaon Lake waterline)
+      const stroke = Math.sin(simTime * 4.2 + state.stridePhase * 0.4);
+      const kick = Math.sin(simTime * 6.4 + state.stridePhase * 0.5);
+      const moving = speedH > 1.0 ? 1 : 0;
+      bodyPitch = moving ? 0.34 : 0.06;
+      hipsY = 0.94;
+      lShoulderX = -0.75 + stroke * (moving ? 0.72 : 0.28);
+      rShoulderX = -0.75 - stroke * (moving ? 0.72 : 0.28);
+      lShoulderZ = -0.68 - Math.abs(stroke) * 0.22;
+      rShoulderZ = 0.68 + Math.abs(stroke) * 0.22;
+      lElbowX = -0.85;
+      rElbowX = -0.85;
+      lHipX = -0.28 + kick * 0.36;
+      rHipX = -0.28 - kick * 0.36;
+      lKneeX = 0.58 + Math.max(0, -kick) * 0.42;
+      rKneeX = 0.58 + Math.max(0, kick) * 0.42;
+      headPitch = -0.18;
     } else if (state.webShootAnimTimer > 0) {
       // Crisp Right-Click Web-Shooter Blast Thrust!
       const p = 1 - Math.min(1, state.webShootAnimTimer / 0.28);
@@ -2373,6 +2520,24 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     rightLeg.ankle.rotation.z = damp(rightLeg.ankle.rotation.z, rAnkleZ, 16, safeDt);
     leftLeg.ankle.rotation.y = damp(leftLeg.ankle.rotation.y, lAnkleY, 16, safeDt);
     rightLeg.ankle.rotation.y = damp(rightLeg.ankle.rotation.y, rAnkleY, 16, safeDt);
+
+    // Sync cyan-white / gold kinetic charge aura on right fist
+    const showAura = state.meleeChargeNorm > 0.02 || (state.meleeAnimTimer > 0.08 && state.meleeComboStep >= 5);
+    chargeAuraGroup.visible = showAura;
+    if (showAura) {
+      const c = state.meleeComboStep >= 5 && state.meleeAnimTimer > 0.08 ? 1.15 : state.meleeChargeNorm;
+      const pulse = 0.85 + Math.sin(simTime * (state.meleeChargeFull ? 28 : 14)) * 0.2;
+      chargeAuraGroup.scale.setScalar((0.45 + c * 1.15) * pulse);
+      chargeRingA.rotation.z = simTime * 11;
+      chargeRingB.rotation.y = -simTime * 14;
+      if (state.meleeChargeFull || state.meleeComboStep >= 5) {
+        chargeCoreMat.color.setHex(0xfde047);
+        chargeRingMat.color.setHex(0x67e8f9);
+      } else {
+        chargeCoreMat.color.setHex(0x38bdf8);
+        chargeRingMat.color.setHex(0xe0f2fe);
+      }
+    }
   };
 
   return {
@@ -2381,6 +2546,7 @@ export function createSpiderManRig(initialSkinId: SkinId = DEFAULT_SKIN_ID): Spi
     rightHandTip: rightArm.handTip,
     setSkin: applySkin,
     getSkin: () => currentSkinId,
+    setSuitWetness,
     updatePose,
     dispose: () => {
       for (const g of geometries) g.dispose();

@@ -262,6 +262,12 @@ export interface PlayerSimState {
   timeSinceDamage: number;
   grounded: boolean;
   inWater: boolean;
+  /** Current local water depth in meters (0 on dry land, smooth 0..2.8m in Agargaon Lake). */
+  waterDepthM: number;
+  /** Water locomotion mode: dry, upright wading (<1.35m), or chest-level surface swimming (>=1.35m). */
+  waterMode: 'dry' | 'wading' | 'swimming';
+  /** High-Graphics-Only 0..1 suit wetness (strictly 0 on Medium/Low). */
+  suitWetness: number;
   wallClimbing: boolean;
   wallRunMode: 'none' | 'vertical' | 'horizontal';
   /** True while holding Left Click to stick/cling firmly onto any building wall (zero gravity/sliding). */
@@ -278,10 +284,14 @@ export interface PlayerSimState {
   stoppingTargetKind: 'none' | 'train' | 'vehicle';
   /** 0..1 visual intensity of braking/pushing strain against oncoming train/vehicle. */
   stoppingIntensity: number;
-  /** Active melee combat combo step (0 = none, 1 = left jab, 2 = right hook, 3 = spinning kick, 4 = aerial uppercut). */
+  /** Active melee combat combo step (0 = none, 1 = left jab, 2 = right cross, 3 = spinning kick, 4 = flying kick/uppercut, 5 = super power punch). */
   meleeComboStep: number;
   /** Remaining visual/active timer (s) of current melee strike pose. */
   meleeAnimTimer: number;
+  /** 0..1 normalized charge progress for the 3.0s Charged Heavy Power Punch. */
+  meleeChargeNorm: number;
+  /** True once Left-Click charge reaches 3.0s MAX CHARGE. */
+  meleeChargeFull: boolean;
   /** Remaining visual timer (s) of right-click web-shooter blast pose. */
   webShootAnimTimer: number;
   steerBank: number;
@@ -330,6 +340,10 @@ export interface InputSnapshot {
   stopHeld?: boolean;
   /** True on the frame Left Mouse Click was pressed (for melee combos when near enemies). */
   attackJustPressed?: boolean;
+  /** True on the frame Left Mouse Click was released after holding for a charged strike. */
+  attackJustReleased?: boolean;
+  /** Duration (s) Left Mouse Click was held when released. */
+  attackChargeSec?: number;
   /** True on the frame Right Mouse Click was pressed (for web-shooter stun blast). */
   webShotJustPressed?: boolean;
   snapCameraJustPressed: boolean;
@@ -424,6 +438,12 @@ export interface HudSnapshot {
   defeatedBossIds: BossId[];
   webBlastCooldownNorm: number; // 0 = ready, 1 = just fired
   combatComboCount: number;
+  /** 0..1 radial charge arc progress beside crosshair (0 during quick taps). */
+  meleeChargeNorm: number;
+  /** True when 3.0s Super Power Punch is fully charged (gold/cyan flash). */
+  meleeChargeFull: boolean;
+  waterMode: 'dry' | 'wading' | 'swimming';
+  suitWetness: number;
 }
 
 export interface DefeatSummary {

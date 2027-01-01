@@ -20,6 +20,15 @@ import {
   saveGraphicsQuality,
   type GraphicsQualityConfig,
 } from './graphicsConfig';
+import {
+  buildWebBarrageAnchorLayout,
+  CHARGE_FULL_DURATION_SEC,
+  clampCameraAboveWater,
+  computeChargeMeterNorm,
+  computeSimulationDelta,
+  isSimulationFrozen,
+  updateSuitWetness,
+} from './gameplayUpgrades';
 import { computeAtmosphericFogRange } from './skylineLighting';
 import {
   CombatVisualSystem,
@@ -181,13 +190,16 @@ export class SwingverseEngine {
   };
   private readonly _shadowDiscState: ShadowDiscState = { visible: false, opacity: 0, scale: 1 };
 
-  // Dynamic glowing twin-strand web line + luminous 3D beam + anchor spark
+  // Dynamic glowing twin-strand web line + luminous 3D beam + anchor spark + 16-strand MRT-6 train-stopping web barrage
   private webLineA: THREE.Line;
   private webLineB: THREE.Line;
   private webBeam: THREE.Mesh;
   private webPosA: Float32Array;
   private webPosB: Float32Array;
   private anchorRing: THREE.Mesh;
+  private readonly barrageLayout = buildWebBarrageAnchorLayout(16);
+  private barrageMaterial: THREE.LineBasicMaterial;
+  private barrageStrands: Array<{ line: THREE.Line; positions: Float32Array }> = [];
 
   // Checkpoint beacons
   private checkpointRoot: THREE.Group;
@@ -208,7 +220,13 @@ export class SwingverseEngine {
 
   // Simulation state
   private phase: GamePhase = 'title';
-  private skyPresetId: SkyPresetId = 'day';
+  private skyPresetId: SkyPresetId = (() => {
+    if (typeof window !== 'undefined') {
+      const s = new URLSearchParams(window.location.search).get('sky');
+      if (s === 'day' || s === 'sunset' || s === 'night') return s;
+    }
+    return 'day';
+  })();
   private graphicsQuality: GraphicsQuality = loadGraphicsQuality();
   private graphicsConfig: GraphicsQualityConfig = getGraphicsConfig(this.graphicsQuality);
   private course: CourseDefinition = BUILTIN_COURSES.freeroam;
@@ -244,8 +262,14 @@ export class SwingverseEngine {
   private titleHeroSpinTarget = 0;
   private isDraggingCamera = false;
   private leftMouseHeld = false;
+  private leftMouseHoldSec = 0;
   private attackJustPressedQueued = false;
+  private attackJustReleasedQueued = false;
+  private attackReleaseChargeSec = 0;
   private webShotJustPressedQueued = false;
+  private waterRippleTimer = 0;
+  private suitDripAccum = 0;
+  private trainScreechTimer = 0;
   private pointerLocked = false;
   private ignoreNextPointerUnlock = false;
   private lastMouseClickTime = 0;
@@ -455,6 +479,24 @@ export class SwingverseEngine {
     );
     this.anchorRing.visible = false;
     this.scene.add(this.anchorRing);
+
+    // Pre-allocated 16-strand MRT-6 train-stopping web barrage pool (zero GC during braking!)
+    this.barrageMaterial = new THREE.LineBasicMaterial({
+      color: 0xf4fbff,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const barrageSegs = 10;
+    for (let s = 0; s < this.barrageLayout.length; s++) {
+      const positions = new Float32Array((barrageSegs + 1) * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const line = new THREE.Line(geo, this.barrageMaterial);
+      line.frustumCulled = false;
+      line.visible = false;
+      this.scene.add(line);
+      this.barrageStrands.push({ line, positions });
+    }
 
     // Checkpoint beacons container
     this.checkpointRoot = new THREE.Group();
@@ -685,9 +727,18 @@ export class SwingverseEngine {
     const prevPhase = this.phase;
     this.phase = nextPhase;
     this.updateCheckpointMaterials();
+
+    // Hide system cursor cleanly during active gameplay, restore in menus/pause
+    const hideCursor = nextPhase === 'playing';
+    this.renderer.domElement.style.cursor = hideCursor ? 'none' : '';
+    this.container.style.cursor = hideCursor ? 'none' : '';
+
     if (nextPhase === 'playing') {
+      this.audio.setPaused(false);
       this.audio.unlock();
       this.clearInputs();
+      // CRITICAL: Reset frame timestamp so resuming from Pause has ZERO dt spike or entity teleport!
+      this.lastNow = performance.now();
       if (prevPhase === 'title') {
         const params =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -709,17 +760,33 @@ export class SwingverseEngine {
           return;
         }
         this.player.characterYaw = this.player.yaw;
+        this.camPitch = this.resolveInitialSpawn().pitch;
+        this.syncCameraInstant();
+      } else if (prevPhase !== 'paused') {
+        this.camPitch = this.resolveInitialSpawn().pitch;
+        this.syncCameraInstant();
       }
-      this.camPitch = this.resolveInitialSpawn().pitch;
-      this.syncCameraInstant();
-    } else {
+      this.emitHud(true);
+    } else if (nextPhase === 'paused') {
+      // TRUE 100% PAUSE FREEZE: suspend audio loops cleanly & preserve exact camera/pose/contact state!
       this.clearInputs();
+      this.player.meleeChargeNorm = 0;
+      this.player.meleeChargeFull = false;
+      this.audio.setPaused(true);
+      this.exitPointerLock();
+      this.emitHud(true);
+    } else {
+      this.audio.setPaused(false);
+      this.clearInputs();
+      this.player.meleeChargeNorm = 0;
+      this.player.meleeChargeFull = false;
       this.motionBlurKickTimer = 0;
       this.prevSwinging = false;
       this.prevDiving = false;
       this.postProcessing.update(0, nextPhase, 0, this.graphicsConfig, 0);
       this.audio.updateWind(0, false);
       this.audio.updateAviation(Infinity, Infinity, 0, false, false);
+      this.audio.updateChargeHum(0, false);
       if (nextPhase === 'title') {
         this.syncTitleCameraInstant();
       } else if (shouldUpdateFovProjection(this.camera.fov, FOV_BASE)) {
@@ -763,13 +830,16 @@ export class SwingverseEngine {
       };
     }
     if (spawnParam === 'train') {
-      // Positioned alongside the elevated viaduct looking straight toward the live 6-coach MRT-6 train & road below
+      // Positioned cleanly on the elevated MRT-6 viaduct east walkway looking straight at the approaching 6-car Dhaka Metro Rail train
       const tr = this.cityVisuals.getTrainColliders()[0];
-      const baseZ = tr ? tr.z + tr.dir * 66 : 210;
+      const baseZ = tr ? tr.z + tr.dir * 52 : 95;
+      const posX = getCorridorCenterX(baseZ) + 4.4;
+      const trainX = tr ? tr.x : getCorridorCenterX(145) - 2.6;
+      const trainZ = tr ? tr.z : 145;
       return {
-        pos: { x: getCorridorCenterX(baseZ) + 11.5, y: 18.2, z: baseZ },
-        yaw: tr && tr.dir < 0 ? 0.34 : Math.PI - 0.34,
-        pitch: 0.14,
+        pos: { x: posX, y: 14.3, z: baseZ },
+        yaw: Math.atan2(trainX - posX, trainZ - baseZ),
+        pitch: 0.05,
       };
     }
     if (spawnParam === 'airfield') {
@@ -930,6 +1000,10 @@ export class SwingverseEngine {
     this.applyHorizonFog();
 
     if (this.player) {
+      if (quality !== 'high') {
+        this.player.suitWetness = 0;
+        this.spiderMan.setSuitWetness(0);
+      }
       this.updateChunkStreaming();
     }
   }
@@ -1282,7 +1356,10 @@ export class SwingverseEngine {
     this.touchDiveHeld = false;
     this.touchStopHeld = false;
     this.leftMouseHeld = false;
+    this.leftMouseHoldSec = 0;
     this.attackJustPressedQueued = false;
+    this.attackJustReleasedQueued = false;
+    this.attackReleaseChargeSec = 0;
     this.webShotJustPressedQueued = false;
     this.isDraggingCamera = false;
   }
@@ -1351,7 +1428,7 @@ export class SwingverseEngine {
     this.lastMouseClickTime = performance.now();
     if (e.pointerType === 'mouse' && e.button === 0) {
       this.leftMouseHeld = true;
-      this.attackJustPressedQueued = true;
+      this.leftMouseHoldSec = 0;
       // Seamless auto-relock guard on Left-Click if Pointer Lock ever dropped during active play
       if (document.pointerLockElement !== this.renderer.domElement) {
         this.requestPointerLock();
@@ -1388,8 +1465,13 @@ export class SwingverseEngine {
 
   private onPointerUp = (e: PointerEvent): void => {
     this.isDraggingCamera = false;
-    if (e.button === 0) {
+    if (e.button === 0 && this.leftMouseHeld) {
       this.leftMouseHeld = false;
+      if (this.phase === 'playing') {
+        this.attackReleaseChargeSec = this.leftMouseHoldSec;
+        this.attackJustReleasedQueued = true;
+      }
+      this.leftMouseHoldSec = 0;
     }
   };
 
@@ -1449,6 +1531,8 @@ export class SwingverseEngine {
       diveHeld: this.keysHeld.has('KeyQ') || this.touchDiveHeld,
       stopHeld: this.leftMouseHeld || this.touchStopHeld,
       attackJustPressed: this.attackJustPressedQueued,
+      attackJustReleased: this.attackJustReleasedQueued,
+      attackChargeSec: this.attackReleaseChargeSec,
       webShotJustPressed: this.webShotJustPressedQueued,
       snapCameraJustPressed: this.justPressed.has('KeyF'),
     };
@@ -1457,16 +1541,29 @@ export class SwingverseEngine {
     this.justPressed.clear();
     this.justReleased.clear();
     this.attackJustPressedQueued = false;
+    this.attackJustReleasedQueued = false;
+    this.attackReleaseChargeSec = 0;
     this.webShotJustPressedQueued = false;
     return snap;
   }
 
+  private hideBarrageStrands(): void {
+    for (let s = 0; s < this.barrageStrands.length; s++) {
+      this.barrageStrands[s].line.visible = false;
+    }
+  }
+
   private updateWebVisuals(): void {
-    // Heroic dual bracing web strands anchored from both wrists to the left & right viaduct parapet walls!
+    // Iconic 16-strand MRT-6 train-stopping web barrage anchored from hands & chest
+    // to viaduct parapet walls, overhead catenary gantries & flanking Dhaka building facades!
     if (this.player.stoppingActive && this.player.stoppingTargetKind === 'train') {
       this.spiderMan.leftHandTip.getWorldPosition(this._v1);
       this.spiderMan.rightHandTip.getWorldPosition(this._v2);
+      const chestX = this.player.pos.x;
+      const chestY = this.player.pos.y + 1.48;
+      const chestZ = this.player.pos.z;
       const braceBehindZ = this.player.pos.z - Math.cos(this.player.characterYaw) * 10.5;
+      const forwardSign = -Math.cos(this.player.characterYaw) >= 0 ? 1 : -1;
       const corridorX = getCorridorCenterX(braceBehindZ);
       const wallY = 15.65;
       const strain = Math.max(0.25, this.player.stoppingIntensity);
@@ -1475,12 +1572,12 @@ export class SwingverseEngine {
       for (let i = 0; i <= segs; i++) {
         const t = i / segs;
         const vib = Math.sin(t * Math.PI * 5 + this.simTime * 36) * 0.09 * strain * Math.sin(t * Math.PI);
-        // Left wrist -> West viaduct parapet wall
+        // Primary Left wrist -> West viaduct parapet wall
         this.webPosA[i * 3] = THREE.MathUtils.lerp(this._v1.x, corridorX - 5.65, t);
         this.webPosA[i * 3 + 1] = THREE.MathUtils.lerp(this._v1.y, wallY, t) + vib;
         this.webPosA[i * 3 + 2] = THREE.MathUtils.lerp(this._v1.z, braceBehindZ, t);
 
-        // Right wrist -> East viaduct parapet wall
+        // Primary Right wrist -> East viaduct parapet wall
         this.webPosB[i * 3] = THREE.MathUtils.lerp(this._v2.x, corridorX + 5.65, t);
         this.webPosB[i * 3 + 1] = THREE.MathUtils.lerp(this._v2.y, wallY, t) - vib;
         this.webPosB[i * 3 + 2] = THREE.MathUtils.lerp(this._v2.z, braceBehindZ, t);
@@ -1491,8 +1588,57 @@ export class SwingverseEngine {
       this.webLineB.visible = true;
       this.webBeam.visible = false;
       this.anchorRing.visible = false;
+
+      // Update all 16 pre-allocated high-tension web barrage strands (zero GC!)
+      const bSegs = 10;
+      for (let s = 0; s < this.barrageStrands.length; s++) {
+        const spec = this.barrageLayout[s];
+        const strand = this.barrageStrands[s];
+        const ox =
+          spec.origin === 'leftHand'
+            ? this._v1.x
+            : spec.origin === 'rightHand'
+              ? this._v2.x
+              : chestX;
+        const oy =
+          spec.origin === 'leftHand'
+            ? this._v1.y
+            : spec.origin === 'rightHand'
+              ? this._v2.y
+              : chestY;
+        const oz =
+          spec.origin === 'leftHand'
+            ? this._v1.z
+            : spec.origin === 'rightHand'
+              ? this._v2.z
+              : chestZ;
+
+        const targetZ = this.player.pos.z + forwardSign * spec.behindZ;
+        const targetCorridorX = getCorridorCenterX(targetZ);
+        const tx = targetCorridorX + spec.lateralX;
+        const ty = spec.targetY;
+        const pos = strand.positions;
+
+        for (let k = 0; k <= bSegs; k++) {
+          const t = k / bSegs;
+          const env = Math.sin(t * Math.PI);
+          const vib =
+            Math.sin(t * Math.PI * 4 + this.simTime * 42 + spec.phase) *
+            0.075 *
+            strain *
+            env;
+          const idx = k * 3;
+          pos[idx] = ox + (tx - ox) * t + vib * 0.5;
+          pos[idx + 1] = oy + (ty - oy) * t + vib;
+          pos[idx + 2] = oz + (targetZ - oz) * t;
+        }
+        (strand.line.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        strand.line.visible = true;
+      }
       return;
     }
+
+    this.hideBarrageStrands();
 
     if (!this.player.swinging || !this.player.anchor) {
       this.webLineA.visible = false;
@@ -1643,12 +1789,14 @@ export class SwingverseEngine {
     const rightZ = sinY;
     const shoulderOffset = isIdleInspect ? 0.18 : this.player.swinging ? 0.55 : 0.85;
 
-    const minCamY = this.player.inWater ? Math.max(-5.2, this.player.pos.y + 1.2) : 1.5;
-    this._v1.set(
-      this.player.pos.x - sinY * horizDist + rightX * shoulderOffset,
-      Math.max(minCamY, this.player.pos.y + vertOffset),
-      this.player.pos.z - cosY * horizDist + rightZ * shoulderOffset,
-    );
+    const desiredCamX = this.player.pos.x - sinY * horizDist + rightX * shoulderOffset;
+    const desiredCamZ = this.player.pos.z - cosY * horizDist + rightZ * shoulderOffset;
+    const camOverLake = this.player.inWater || isInsideWater(desiredCamX, desiredCamZ);
+    const desiredCamY = camOverLake
+      ? clampCameraAboveWater(this.player.pos.y + vertOffset, true, 0.08)
+      : Math.max(1.5, this.player.pos.y + vertOffset);
+
+    this._v1.set(desiredCamX, desiredCamY, desiredCamZ);
 
     const lookAhead = isIdleInspect ? 1.6 : 10.5 + speedNorm * 7;
     const lookPitchY = -sinPitch * (isIdleInspect ? 2.4 : 6.2);
@@ -1661,6 +1809,9 @@ export class SwingverseEngine {
     const posAlpha = 1 - Math.exp(-12.5 * dt);
     const lookAlpha = 1 - Math.exp(-15.5 * dt);
     this.camPos.lerp(this._v1, posAlpha);
+    if (this.player.inWater || isInsideWater(this.camPos.x, this.camPos.z)) {
+      this.camPos.y = clampCameraAboveWater(this.camPos.y, true, 0.08);
+    }
     this.camTarget.lerp(this._v2, lookAlpha);
 
     const shake = this.player.cameraTrauma * this.player.cameraTrauma * 0.48;
@@ -1823,6 +1974,8 @@ export class SwingverseEngine {
       swinging: this.player.swinging,
       diving: this.player.diving,
       inWater: this.player.inWater,
+      waterMode: this.player.waterMode,
+      suitWetness: this.player.suitWetness,
       knockbackActive: this.player.knockbackTimer > 0 || this.player.trainCarryTimer > 0,
       stoppingActive: this.player.stoppingActive,
       pushingActive: this.player.pushingActive,
@@ -1915,6 +2068,8 @@ export class SwingverseEngine {
           ? Math.min(1, this.combat.webBlastCooldown / this.combat.webBlastMaxCooldown)
           : 0,
       combatComboCount: this.combat.comboCount,
+      meleeChargeNorm: this.player.meleeChargeNorm,
+      meleeChargeFull: this.player.meleeChargeFull,
     });
   }
 
@@ -1948,7 +2103,19 @@ export class SwingverseEngine {
     const now = performance.now();
     const rawDt = (now - this.lastNow) / 1000;
     this.lastNow = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    // TRUE 100% PAUSE FREEZE: Zero physics, aviation, trains, traffic, combat, particles, water, or timers!
+    if (isSimulationFrozen(this.phase)) {
+      this.postProcessing.render();
+      if (this.isSoftwareGl) {
+        this.frameId = window.setTimeout(this.tick, 140);
+      } else {
+        this.frameId = requestAnimationFrame(this.tick);
+      }
+      return;
+    }
+
+    const dt = computeSimulationDelta(rawDt, this.phase);
 
     this.simTime += dt;
     if (this.actionBannerTimer > 0) {
@@ -1965,7 +2132,7 @@ export class SwingverseEngine {
     }
 
     // Animate autonomous 6-coach Dhaka Metro Rail trains, frustum-culled street traffic & Dhaka Skies Aviation!
-    this.cityVisuals.updateMetroTrains(dt, this.simTime);
+    this.cityVisuals.updateMetroTrains(dt, this.simTime, this.player.pos.z);
     this.traffic.update(this.player.pos.z, dt, {
       playerX: this.player.pos.x,
       drawRadiusM: this.graphicsConfig.chunkDrawRadius,
@@ -2092,19 +2259,24 @@ export class SwingverseEngine {
               );
             }
           } else if (res.speed > 0.25) {
-            this.stoppingPrompt = 'HOLD LEFT CLICK — BRACING METRO!';
-            if (Math.random() < 0.85) {
+            this.stoppingPrompt = 'BRACING MRT-6 WITH 16-STRAND WEB BARRAGE!';
+            this.trainScreechTimer -= dt;
+            if (this.trainScreechTimer <= 0) {
+              this.trainScreechTimer = 0.34;
+              this.audio.playTrainBrakeScreech(Math.min(1, res.speed / 35));
+            }
+            if (Math.random() < 0.88) {
               this.aaaParticles.emitBrakingSparks(
                 this.player.pos.x,
                 this.player.pos.y + 0.08,
                 this.player.pos.z,
                 sparkDirX,
                 sparkDirZ,
-                Math.min(1.5, 0.7 + res.speed * 0.04),
+                Math.min(1.6, 0.75 + res.speed * 0.04),
               );
             }
           } else {
-            this.stoppingPrompt = 'METRO AT 0 KM/H — PRESS W / ↑ TO PUSH OR RELEASE';
+            this.stoppingPrompt = 'MRT-6 AT 0 KM/H — PRESS W / ↑ TO PUSH OR RELEASE';
           }
           if (res.stoppedNow) {
             this.audio.playCheckpoint(2);
@@ -2122,8 +2294,10 @@ export class SwingverseEngine {
               this.player.pos.z,
               26,
             );
-            this.awardRewards(60, 50, 'METRO STOPPED! +50 COINS');
-            this.stoppingPrompt = 'METRO STOPPED! HOLD + W TO PUSH';
+            this.awardRewards(250, 75, 'MRT-6 STOPPED!');
+            this.actionBanner = 'MRT-6 STOPPED! +250 XP';
+            this.actionBannerTimer = 3.0;
+            this.stoppingPrompt = 'MRT-6 STOPPED! +250 XP · HOLD + W TO PUSH';
           }
         } else if (events.brakingTargetKind === 'vehicle' && events.brakingTargetId) {
           const res = this.traffic.applyVehicleBraking(
@@ -2185,44 +2359,148 @@ export class SwingverseEngine {
           this.audio.playPlayerDamage();
         }
 
-        // Smart Context Left-Click Melee Combat when near any Supervillain Boss or Minion
-        if (input.attackJustPressed && events.brakingTargetKind === 'none' && !this.player.wallClinging) {
+        // Hold Left-Click Charged Heavy Power Punch tracking (0.25s -> 3.0s MAX CHARGE!)
+        const canChargePunch =
+          this.leftMouseHeld &&
+          events.brakingTargetKind === 'none' &&
+          !this.player.wallClinging &&
+          !this.player.swinging &&
+          !this.player.inWater &&
+          this.player.hp > 0;
+        if (canChargePunch) {
+          this.leftMouseHoldSec = Math.min(3.5, this.leftMouseHoldSec + dt);
+          this.player.meleeChargeNorm = computeChargeMeterNorm(this.leftMouseHoldSec);
+          this.player.meleeChargeFull = this.leftMouseHoldSec >= CHARGE_FULL_DURATION_SEC;
+          this.audio.updateChargeHum(this.player.meleeChargeNorm, this.player.meleeChargeFull);
+        } else {
+          this.player.meleeChargeNorm = 0;
+          this.player.meleeChargeFull = false;
+          this.audio.updateChargeHum(0, false);
+        }
+
+        // Smart Context Left-Click 4-Hit Martial Arts Combo & 3.0s Charged Super Power Punch
+        if (
+          (input.attackJustReleased || input.attackJustPressed) &&
+          events.brakingTargetKind === 'none' &&
+          !this.player.wallClinging
+        ) {
+          const chargeSec = input.attackJustReleased ? (input.attackChargeSec ?? 0) : 0;
           const melee = performPlayerMeleeAttack(
             this.combat,
             this.player,
             this.player.yaw,
             abilityStats.meleeDamage,
             abilityStats.meleeStaggerSec,
+            chargeSec,
           );
           if (melee.wasCountered) {
             this.damageFlash = 0.9;
             this.lastDamageCause = `${melee.targetName ?? 'Red Skull'}'s Tactical Counterattack`;
+            this.audio.playBlockClang();
             this.audio.playPlayerDamage();
+            if (melee.hitPos) {
+              this.aaaParticles.emitImpactRing(
+                melee.hitPos.x,
+                melee.hitPos.y,
+                melee.hitPos.z,
+                0xf97316,
+                3.4,
+                0.3,
+                false,
+              );
+            }
             if (melee.bannerOverride) {
               this.actionBanner = melee.bannerOverride;
               this.actionBannerTimer = 2.0;
             }
-          } else if (melee.hit) {
-            this.audio.playMeleeHit(melee.comboStep);
+          } else if (melee.wasGuardBlocked) {
+            this.audio.playBlockClang();
             if (melee.hitPos) {
+              this.aaaParticles.emitImpactRing(
+                melee.hitPos.x,
+                melee.hitPos.y,
+                melee.hitPos.z,
+                0xfbbf24,
+                3.2,
+                0.28,
+                false,
+              );
               this.aaaParticles.emitCombatHit(
                 melee.hitPos.x,
                 melee.hitPos.y,
                 melee.hitPos.z,
-                melee.comboStep >= 3,
+                false,
+                0xfbbf24,
               );
-            }
-            if (melee.comboStep >= 3) {
-              this.hitstopTimer = 0.032;
             }
             if (melee.bannerOverride) {
               this.actionBanner = melee.bannerOverride;
-              this.actionBannerTimer = 1.8;
+              this.actionBannerTimer = 1.9;
+            }
+          } else if (melee.hit) {
+            const isSuperPunch = melee.chargeTier === 'super-power-punch' || melee.wasGuardBroken;
+            if (isSuperPunch) {
+              this.audio.playSuperPowerPunch();
+              this.hitstopTimer = 0.06;
+              if (melee.hitPos) {
+                this.aaaParticles.emitImpactRing(
+                  melee.hitPos.x,
+                  melee.hitPos.y,
+                  melee.hitPos.z,
+                  0x38bdf8,
+                  8.5,
+                  0.44,
+                  true,
+                );
+                this.aaaParticles.emitCombatHit(
+                  melee.hitPos.x,
+                  melee.hitPos.y,
+                  melee.hitPos.z,
+                  true,
+                  0x38bdf8,
+                );
+              }
+            } else {
+              if (melee.comboStep === 3 || melee.comboStep === 4) {
+                this.audio.playKickWhoosh();
+              }
+              this.audio.playMeleeHit(melee.comboStep);
+              if (melee.hitPos) {
+                this.aaaParticles.emitCombatHit(
+                  melee.hitPos.x,
+                  melee.hitPos.y,
+                  melee.hitPos.z,
+                  melee.comboStep >= 3,
+                );
+              }
+              if (melee.comboStep >= 3) {
+                this.hitstopTimer = 0.032;
+              }
+            }
+            if (melee.bannerOverride) {
+              this.actionBanner = melee.bannerOverride;
+              this.actionBannerTimer = isSuperPunch ? 2.4 : 1.8;
             } else if (melee.targetDefeated && melee.targetName && !melee.wasDecoy) {
               this.awardRewards(45, 65, `${melee.targetName} DEFEATED`);
               this.actionBanner = `${melee.targetName} DEFEATED!`;
               this.actionBannerTimer = 2.0;
             }
+          } else if (chargeSec >= CHARGE_FULL_DURATION_SEC) {
+            // Tactile full-charge shockwave punch even on open air!
+            this.player.meleeComboStep = 5;
+            this.player.meleeAnimTimer = 0.5;
+            this.audio.playSuperPowerPunch();
+            this.player.cameraTrauma = Math.min(1, this.player.cameraTrauma + 0.24);
+            this.spiderMan.rightHandTip.getWorldPosition(this._v3);
+            this.aaaParticles.emitImpactRing(
+              this._v3.x,
+              this._v3.y,
+              this._v3.z,
+              0x38bdf8,
+              6.0,
+              0.36,
+              true,
+            );
           }
         }
 
@@ -2526,6 +2804,57 @@ export class SwingverseEngine {
           );
         }
 
+        // High-Graphics-Only Wet Suit PBR sheen & downward water drips (strictly 0 overhead on Medium/Low!)
+        this.player.suitWetness = updateSuitWetness(
+          this.player.suitWetness,
+          this.player.inWater,
+          this.player.waterDepthM,
+          spdKmh,
+          this.graphicsQuality,
+          dt,
+        );
+        this.spiderMan.setSuitWetness(this.player.suitWetness);
+        if (
+          this.graphicsQuality === 'high' &&
+          !this.player.inWater &&
+          this.player.suitWetness > 0.08
+        ) {
+          this.suitDripAccum += dt * (6 + this.player.suitWetness * 8);
+          while (this.suitDripAccum >= 1) {
+            this.suitDripAccum -= 1;
+            const ox = (Math.random() - 0.5) * 0.72;
+            const oy = 0.55 + Math.random() * 1.15;
+            const oz = (Math.random() - 0.5) * 0.52;
+            this.aaaParticles.emitSuitDrip(
+              this.player.pos.x + ox,
+              this.player.pos.y + oy,
+              this.player.pos.z + oz,
+              this.player.vel.x,
+              this.player.vel.z,
+            );
+          }
+        } else {
+          this.suitDripAccum = 0;
+        }
+
+        // Clean expanding concentric water ripple rings while wading/swimming in Agargaon Lake
+        if (this.player.inWater) {
+          const waterHorizSpd = Math.hypot(this.player.vel.x, this.player.vel.z);
+          this.waterRippleTimer -= dt;
+          if (this.waterRippleTimer <= 0) {
+            this.waterRippleTimer = waterHorizSpd > 1.2 ? 0.26 : 0.78;
+            this.aaaParticles.emitWaterRipple(
+              this.player.pos.x,
+              0.08,
+              this.player.pos.z,
+              waterHorizSpd > 1.2 ? 2.4 : 1.7,
+              waterHorizSpd > 1.2 ? 0.28 : 0.2,
+            );
+          }
+        } else {
+          this.waterRippleTimer = 0;
+        }
+
         // Low-altitude Agargaon Lake water-skim spray when swinging within 6m of the water surface
         if (
           !this.player.inWater &&
@@ -2727,6 +3056,10 @@ export class SwingverseEngine {
     (this.webLineB.material as THREE.Material).dispose();
     this.webBeam.geometry.dispose();
     (this.webBeam.material as THREE.Material).dispose();
+    for (let s = 0; s < this.barrageStrands.length; s++) {
+      this.barrageStrands[s].line.geometry.dispose();
+    }
+    this.barrageMaterial.dispose();
     this.anchorRing.geometry.dispose();
     (this.anchorRing.material as THREE.Material).dispose();
     this.shadowDisc.geometry.dispose();

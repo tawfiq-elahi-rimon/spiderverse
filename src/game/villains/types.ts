@@ -29,6 +29,8 @@ export type VillainAiState =
   | 'aerial-bombardment'
   | 'tactical-dodge'
   | 'counter-stance'
+  | 'block-stance'
+  | 'counter-strike'
   | 'self-repair'
   | 'grab-throw'
   | 'telekinetic-lift'
@@ -197,6 +199,11 @@ export interface VillainSimState {
   webBreakTimer: number; // Thanos / Hulk active web-break impulse
   ambushTelegraphTimer: number; // God Emperor Doom teleport behind-the-back telegraph
   smokeConcealTimer: number; // Mysterio smoke screen concealment
+  /** Hardcore anti-stunlock consecutive player melee hit counter & cooldown */
+  consecutiveMeleeHits: number;
+  consecutiveHitResetTimer: number;
+  blockCooldownTimer: number;
+  counterTelegraphTimer: number;
 }
 
 export interface MagicProjectileSim {
@@ -317,6 +324,9 @@ export interface MeleeAttackResult {
   wasDecoy: boolean;
   wasCountered: boolean;
   wasShieldBlocked: boolean;
+  wasGuardBlocked?: boolean;
+  wasGuardBroken?: boolean;
+  chargeTier?: 'quick-tap' | 'partial-heavy' | 'super-power-punch';
   hitPos: Vec3 | null;
   bannerOverride?: string;
 }

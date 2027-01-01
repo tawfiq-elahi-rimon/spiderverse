@@ -51,6 +51,8 @@ function createInitialHud(): HudSnapshot {
     swinging: false,
     diving: false,
     inWater: false,
+    waterMode: 'dry',
+    suitWetness: 0,
     knockbackActive: false,
     stoppingActive: false,
     pushingActive: false,
@@ -124,6 +126,8 @@ function createInitialHud(): HudSnapshot {
     defeatedBossIds: prog.defeatedBossIds,
     webBlastCooldownNorm: 0,
     combatComboCount: 0,
+    meleeChargeNorm: 0,
+    meleeChargeFull: false,
     gauntletStage: 1,
     gauntletCycle: 1,
     isFinalAllTenWave: false,
@@ -140,7 +144,13 @@ export default function App() {
 
   const [phase, setPhase] = useState<GamePhase>('title');
   const [courseId, setCourseId] = useState<CourseId>('freeroam');
-  const [skyPresetId, setSkyPresetId] = useState<SkyPresetId>('day');
+  const [skyPresetId, setSkyPresetId] = useState<SkyPresetId>(() => {
+    if (typeof window !== 'undefined') {
+      const s = new URLSearchParams(window.location.search).get('sky');
+      if (s === 'day' || s === 'sunset' || s === 'night') return s;
+    }
+    return 'day';
+  });
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() =>
     loadGraphicsQuality(),
   );
@@ -597,7 +607,10 @@ export default function App() {
       )}
 
       {/* Full-viewport Three.js Dhaka WebGL Canvas */}
-      <div ref={mountRef} className="w-full h-full" />
+      <div
+        ref={mountRef}
+        className={`w-full h-full ${phase === 'playing' ? 'cursor-none' : ''}`}
+      />
 
       {/* AAA Editorial Main Menu Overlay (hidden cleanly while Suit Shop, Abilities, or Threat Board is open) */}
       {phase === 'title' && !showSuitShop && !showAbilitiesModal && !showThreatBoard && (

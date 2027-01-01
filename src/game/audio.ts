@@ -9,6 +9,10 @@ export class SwingAudio {
   private heliGain: GainNode | null = null;
   private chop: OscillatorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private paused = false;
+  private chargeOsc: OscillatorNode | null = null;
+  private chargeGain: GainNode | null = null;
+  private lastBrakeScreechAt = 0;
 
   public isMuted(): boolean {
     return this.muted;
@@ -21,6 +25,32 @@ export class SwingAudio {
       if (this.windGain) this.windGain.gain.setTargetAtTime(0, now, 0.05);
       if (this.jetGain) this.jetGain.gain.setTargetAtTime(0, now, 0.03);
       if (this.heliGain) this.heliGain.gain.setTargetAtTime(0, now, 0.03);
+      if (this.chargeGain) this.chargeGain.gain.setTargetAtTime(0, now, 0.02);
+    }
+  }
+
+  /**
+   * True Pause Freeze Audio Control: immediately suspends the Web Audio context and mutes active loops
+   * while paused so zero wind/engine/charge sound leaks during pause; resumes seamlessly on RESUME.
+   */
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (paused) {
+      if (this.windGain) this.windGain.gain.setTargetAtTime(0, now, 0.02);
+      if (this.jetGain) this.jetGain.gain.setTargetAtTime(0, now, 0.02);
+      if (this.heliGain) this.heliGain.gain.setTargetAtTime(0, now, 0.02);
+      if (this.chargeGain) this.chargeGain.gain.setTargetAtTime(0, now, 0.015);
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {
+          // Ignore in restricted audio environments
+        });
+      }
+    } else if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {
+        // Ignore
+      });
     }
   }
 
@@ -344,7 +374,7 @@ export class SwingAudio {
   }
 
   public playMeleeHit(comboStep: number): void {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || this.paused || !this.ctx) return;
     const now = this.ctx.currentTime;
     const heavy = comboStep >= 3;
     const osc = this.ctx.createOscillator();
@@ -358,6 +388,143 @@ export class SwingAudio {
     gain.connect(this.ctx.destination);
     osc.start(now);
     osc.stop(now + 0.18);
+    if (comboStep === 3 || comboStep === 4) {
+      this.playKickWhoosh();
+    }
+  }
+
+  public playKickWhoosh(): void {
+    if (this.muted || this.paused || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(620, now);
+    filter.frequency.exponentialRampToValueAtTime(1650, now + 0.09);
+    filter.frequency.exponentialRampToValueAtTime(340, now + 0.19);
+    filter.Q.value = 1.6;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.21);
+  }
+
+  public playBlockClang(): void {
+    if (this.muted || this.paused || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [680, 1140].forEach((freq, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = i === 0 ? 'square' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.14);
+      gain.gain.setValueAtTime(i === 0 ? 0.14 : 0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    });
+  }
+
+  public updateChargeHum(chargeNorm: number, isFull: boolean): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.muted || this.paused || chargeNorm <= 0.01) {
+      if (this.chargeGain) {
+        this.chargeGain.gain.setTargetAtTime(0, now, 0.025);
+      }
+      return;
+    }
+    if (!this.chargeOsc || !this.chargeGain) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = 140;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      this.chargeOsc = osc;
+      this.chargeGain = gain;
+    }
+    const targetFreq = isFull ? 440 + Math.sin(now * 26) * 18 : 135 + chargeNorm * 270;
+    const targetGain = isFull ? 0.11 : 0.03 + chargeNorm * 0.065;
+    this.chargeOsc.frequency.setTargetAtTime(targetFreq, now, 0.04);
+    this.chargeGain.gain.setTargetAtTime(targetGain, now, 0.03);
+  }
+
+  public playSuperPowerPunch(): void {
+    if (this.muted || this.paused || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Deep sub-bass thunderous boom
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.34);
+    subGain.gain.setValueAtTime(0.36, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    sub.connect(subGain);
+    subGain.connect(this.ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.4);
+
+    // Metallic crunch / kinetic shockwave crack
+    const crack = this.ctx.createOscillator();
+    const crackGain = this.ctx.createGain();
+    crack.type = 'sawtooth';
+    crack.frequency.setValueAtTime(420, now);
+    crack.frequency.exponentialRampToValueAtTime(75, now + 0.22);
+    crackGain.gain.setValueAtTime(0.22, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    crack.connect(crackGain);
+    crackGain.connect(this.ctx.destination);
+    crack.start(now);
+    crack.stop(now + 0.26);
+  }
+
+  public playTrainBrakeScreech(intensity: number): void {
+    if (this.muted || this.paused || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastBrakeScreechAt < 0.24) return;
+    this.lastBrakeScreechAt = now;
+
+    const clamped = Math.max(0.2, Math.min(1, intensity));
+    // Metallic wheel-rail friction screech
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2100 + clamped * 650, now);
+    bp.Q.value = 6.5;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.065 * clamped, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.25);
+
+    // Taut silk web-strand creak under tension
+    const creak = this.ctx.createOscillator();
+    const cGain = this.ctx.createGain();
+    creak.type = 'triangle';
+    creak.frequency.setValueAtTime(320 + clamped * 160, now);
+    creak.frequency.exponentialRampToValueAtTime(240, now + 0.16);
+    cGain.gain.setValueAtTime(0.045 * clamped, now);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    creak.connect(cGain);
+    cGain.connect(this.ctx.destination);
+    creak.start(now);
+    creak.stop(now + 0.19);
   }
 
   public playWebTrapHit(): void {

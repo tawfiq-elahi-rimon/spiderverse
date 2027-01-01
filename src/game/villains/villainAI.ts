@@ -1,3 +1,9 @@
+import {
+  COMBO_RESET_WINDOW_SEC,
+  evaluateMeleeChargeRelease,
+  getComboStepMultiplier,
+  shouldTriggerVillainBlock,
+} from '../gameplayUpgrades';
 import { computeForwardDir } from '../physics';
 import type { AbilityStats } from '../progression';
 import type { BossId, BuildingBox, PlayerSimState, Vec3 } from '../types';
@@ -253,6 +259,10 @@ function spawnSummonEntity(
     webBreakTimer: 0,
     ambushTelegraphTimer: 0,
     smokeConcealTimer: 0,
+    consecutiveMeleeHits: 0,
+    consecutiveHitResetTimer: 0,
+    blockCooldownTimer: 0,
+    counterTelegraphTimer: 0,
   };
 
   combat.blinkEvents.push({ pos: { ...opts.pos }, color: opts.energyColor });
@@ -373,6 +383,10 @@ function createMainBossEntity(
     webBreakTimer: 0,
     ambushTelegraphTimer: 0,
     smokeConcealTimer: 0,
+    consecutiveMeleeHits: 0,
+    consecutiveHitResetTimer: 0,
+    blockCooldownTimer: 0,
+    counterTelegraphTimer: 0,
   };
 
   void combat;
@@ -711,7 +725,9 @@ export function performPlayerMeleeAttack(
   aimYaw: number,
   meleeDamage: number,
   meleeStaggerSec: number,
+  chargeSec = 0,
 ): MeleeAttackResult {
+  const chargeInfo = evaluateMeleeChargeRelease(chargeSec);
   const empty: MeleeAttackResult = {
     hit: false,
     targetId: null,
@@ -722,6 +738,9 @@ export function performPlayerMeleeAttack(
     wasDecoy: false,
     wasCountered: false,
     wasShieldBlocked: false,
+    wasGuardBlocked: false,
+    wasGuardBroken: false,
+    chargeTier: chargeInfo.tier,
     hitPos: null,
   };
 
@@ -730,6 +749,7 @@ export function performPlayerMeleeAttack(
   const fwd = computeForwardDir(aimYaw);
   let bestTarget: VillainSimState | null = null;
   let bestScore = Infinity;
+  const engageRange = chargeInfo.tier === 'super-power-punch' ? 16.5 : 14.5;
 
   for (let i = 0; i < combat.villains.length; i++) {
     const v = combat.villains[i];
@@ -738,7 +758,7 @@ export function performPlayerMeleeAttack(
     const dy = v.pos.y - player.pos.y;
     const dz = v.pos.z - player.pos.z;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist > 14.5) continue;
+    if (dist > engageRange) continue;
 
     const hDist = Math.max(0.01, Math.hypot(dx, dz));
     const forwardDot = (dx / hDist) * fwd.x + (dz / hDist) * fwd.z;
@@ -754,12 +774,25 @@ export function performPlayerMeleeAttack(
     combat.focusedBossEntityId = bestTarget.id;
   }
 
-  const nextStep = !player.grounded ? 4 : (combat.comboCount % 3) + 1;
-  combat.comboCount = combat.comboResetTimer > 0 ? combat.comboCount + 1 : 1;
-  combat.comboResetTimer = 2.4;
+  let nextStep: number;
+  if (chargeInfo.tier === 'super-power-punch') {
+    nextStep = 5;
+    combat.comboCount = 1;
+    combat.comboResetTimer = COMBO_RESET_WINDOW_SEC;
+    player.meleeAnimTimer = 0.52;
+  } else if (chargeInfo.tier === 'partial-heavy') {
+    nextStep = 4;
+    combat.comboCount = 1;
+    combat.comboResetTimer = COMBO_RESET_WINDOW_SEC;
+    player.meleeAnimTimer = 0.42;
+  } else {
+    combat.comboCount = combat.comboResetTimer > 0 ? combat.comboCount + 1 : 1;
+    combat.comboResetTimer = COMBO_RESET_WINDOW_SEC;
+    nextStep = !player.grounded ? 4 : ((combat.comboCount - 1) % 4) + 1;
+    player.meleeAnimTimer = nextStep >= 3 ? 0.38 : 0.32;
+  }
 
   player.meleeComboStep = nextStep;
-  player.meleeAnimTimer = 0.34;
   player.characterYaw = Math.atan2(bestTarget.pos.x - player.pos.x, bestTarget.pos.z - player.pos.z);
 
   const dx = bestTarget.pos.x - player.pos.x;
@@ -768,7 +801,7 @@ export function performPlayerMeleeAttack(
   const dist = Math.max(0.01, Math.hypot(dx, dy, dz));
   const clearance = bestTarget.scale > 1.3 ? 3.2 : 2.65;
   if (dist > clearance + 0.45) {
-    const step = Math.min(dist - clearance, 5.8);
+    const step = Math.min(dist - clearance, chargeInfo.tier === 'super-power-punch' ? 8.5 : 5.8);
     player.pos.x += (dx / dist) * step;
     player.pos.z += (dz / dist) * step;
     if (!player.grounded || dy > 1.2) {
@@ -777,41 +810,51 @@ export function performPlayerMeleeAttack(
     }
   }
 
-  // Red Skull Tactical Counterattack parry check!
+  let guardBroken = false;
+
+  // Red Skull Tactical Counterattack parry check (shattered by 3.0s Guard Breaker!)
   if (
     bestTarget.bossId === 'red-skull' &&
     bestTarget.counterStanceTimer > 0 &&
     bestTarget.webbedTimer <= 0
   ) {
-    bestTarget.counterStanceTimer = 0;
-    bestTarget.aiState = 'ground-melee';
-    bestTarget.aiTimer = 0.28;
-    const counterDmg = Math.round(bestTarget.specialDmg * 0.85);
-    if (player.damageInvulnTimer <= 0) {
-      player.hp = Math.max(0, player.hp - counterDmg);
-      player.damageInvulnTimer = 0.75;
-      player.timeSinceDamage = 0;
+    if (chargeInfo.breaksGuard) {
+      bestTarget.counterStanceTimer = 0;
+      guardBroken = true;
+    } else {
+      bestTarget.counterStanceTimer = 0;
+      bestTarget.aiState = 'ground-melee';
+      bestTarget.aiTimer = 0.28;
+      const counterDmg = Math.round(bestTarget.specialDmg * 0.85);
+      if (player.damageInvulnTimer <= 0) {
+        player.hp = Math.max(0, player.hp - counterDmg);
+        player.damageInvulnTimer = 0.75;
+        player.timeSinceDamage = 0;
+      }
+      const nx = -dx / dist;
+      const nz = -dz / dist;
+      player.vel.x = nx * 17;
+      player.vel.y = 8.5;
+      player.vel.z = nz * 17;
+      player.grounded = false;
+      player.cameraTrauma = Math.min(1, player.cameraTrauma + 0.35);
+      return {
+        hit: true,
+        targetId: bestTarget.id,
+        targetName: bestTarget.name,
+        damageDealt: 0,
+        comboStep: nextStep,
+        targetDefeated: false,
+        wasDecoy: false,
+        wasCountered: true,
+        wasShieldBlocked: false,
+        wasGuardBlocked: true,
+        wasGuardBroken: false,
+        chargeTier: chargeInfo.tier,
+        hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8, z: bestTarget.pos.z },
+        bannerOverride: `RED SKULL PARRIED & COUNTERED! (-${counterDmg} HP)`,
+      };
     }
-    const nx = -dx / dist;
-    const nz = -dz / dist;
-    player.vel.x = nx * 17;
-    player.vel.y = 8.5;
-    player.vel.z = nz * 17;
-    player.grounded = false;
-    player.cameraTrauma = Math.min(1, player.cameraTrauma + 0.35);
-    return {
-      hit: true,
-      targetId: bestTarget.id,
-      targetName: bestTarget.name,
-      damageDealt: 0,
-      comboStep: nextStep,
-      targetDefeated: false,
-      wasDecoy: false,
-      wasCountered: true,
-      wasShieldBlocked: false,
-      hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8, z: bestTarget.pos.z },
-      bannerOverride: `RED SKULL PARRIED & COUNTERED! (-${counterDmg} HP)`,
-    };
   }
 
   // Track melee frequency for Ultron's Adaptive Protocol
@@ -819,44 +862,147 @@ export function performPlayerMeleeAttack(
     bestTarget.recentPlayerMeleeHits += 1;
   }
 
-  const isFinisher = nextStep === 3 || nextStep === 4;
-  const webbedBonus = bestTarget.webbedTimer > 0 ? 1.28 : 1.0;
-  // Apply boss Defense mitigation scaled by tier & level (while keeping LV 1 = exact 14 base hit on standard enemies/first blow if unshielded? Wait: preserve exact test expectation for LV 1 = 14!)
-  const rawDamage = bestTarget.isDecoy
-    ? bestTarget.hp
-    : Math.round(meleeDamage * (isFinisher ? 1.38 : 1.0) * webbedBonus);
-
-  // Force Field absorption (Scarlet Witch / Doctor Doom / God Emperor Doom)
-  if (bestTarget.forceFieldHp > 0 && bestTarget.forceFieldTimer > 0) {
-    const shieldDmg = Math.max(10, Math.round(rawDamage * 0.85));
-    bestTarget.forceFieldHp = Math.max(0, bestTarget.forceFieldHp - shieldDmg);
-    bestTarget.hitFlashTimer = 0.2;
-    const broken = bestTarget.forceFieldHp <= 0;
-    if (broken) {
-      bestTarget.forceFieldTimer = 0;
-      bestTarget.aiState = 'staggered';
-      bestTarget.aiTimer = 0.85;
+  // Universal Villain Active Block Stance check!
+  if (bestTarget.aiState === 'block-stance' && bestTarget.webbedTimer <= 0) {
+    if (chargeInfo.breaksGuard) {
+      guardBroken = true;
+      bestTarget.blockCooldownTimer = 3.6;
+    } else {
+      const chipDmg = Math.max(1, Math.round(meleeDamage * 0.2));
+      bestTarget.hp = Math.max(1, bestTarget.hp - chipDmg);
+      bestTarget.hitFlashTimer = 0.14;
+      bestTarget.aiState = 'counter-strike';
+      bestTarget.aiTimer = 0.45;
+      bestTarget.attackFired = false;
+      bestTarget.counterTelegraphTimer = 0.28;
+      bestTarget.activeAttackLabel = 'COUNTER-STRIKE';
+      const nx = -dx / dist;
+      const nz = -dz / dist;
+      player.vel.x = nx * 10.5;
+      player.vel.z = nz * 10.5;
+      player.cameraTrauma = Math.min(1, player.cameraTrauma + 0.2);
+      return {
+        hit: true,
+        targetId: bestTarget.id,
+        targetName: bestTarget.name,
+        damageDealt: chipDmg,
+        comboStep: nextStep,
+        targetDefeated: false,
+        wasDecoy: false,
+        wasCountered: false,
+        wasShieldBlocked: false,
+        wasGuardBlocked: true,
+        wasGuardBroken: false,
+        chargeTier: chargeInfo.tier,
+        hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8 * bestTarget.scale, z: bestTarget.pos.z },
+        bannerOverride: `${bestTarget.name} BLOCKED! DODGE COUNTER-STRIKE!`,
+      };
     }
-    return {
-      hit: true,
-      targetId: bestTarget.id,
-      targetName: bestTarget.name,
-      damageDealt: Math.round(rawDamage * 0.25),
-      comboStep: nextStep,
-      targetDefeated: false,
-      wasDecoy: false,
-      wasCountered: false,
-      wasShieldBlocked: true,
-      hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8 * bestTarget.scale, z: bestTarget.pos.z },
-      bannerOverride: broken
-        ? `${bestTarget.name}'S FORCE FIELD SHATTERED!`
-        : `${bestTarget.name}'S FORCE FIELD BLOCKED HIT!`,
-    };
   }
 
-  // Apply gentle defense reduction only on heavy hits/bosses above LV 1 base, preserving LV 1 = 14 DMG clarity
+  // Anti-Stunlock Dynamic Block Trigger after 3–4 rapid consecutive hits on unwebbed main bosses
+  if (
+    bestTarget.kind === 'doom' &&
+    !bestTarget.isDecoy &&
+    bestTarget.webbedTimer <= 0 &&
+    !chargeInfo.breaksGuard &&
+    bestTarget.aiState !== 'counter-strike'
+  ) {
+    bestTarget.consecutiveMeleeHits += 1;
+    bestTarget.consecutiveHitResetTimer = 2.4;
+    if (
+      shouldTriggerVillainBlock(
+        bestTarget.consecutiveMeleeHits,
+        bestTarget.blockCooldownTimer,
+        bestTarget.tier,
+        false,
+        false,
+      )
+    ) {
+      bestTarget.consecutiveMeleeHits = 0;
+      bestTarget.blockCooldownTimer = 3.2;
+      bestTarget.aiState = 'block-stance';
+      bestTarget.aiTimer = 0.4;
+      bestTarget.attackFired = false;
+      bestTarget.attackChargeNorm = 0.55;
+      bestTarget.hitFlashTimer = 0.14;
+      const chipDmg = Math.max(1, Math.round(meleeDamage * 0.2));
+      bestTarget.hp = Math.max(1, bestTarget.hp - chipDmg);
+      const nx = -dx / dist;
+      const nz = -dz / dist;
+      player.vel.x = nx * 9.5;
+      player.vel.z = nz * 9.5;
+      player.cameraTrauma = Math.min(1, player.cameraTrauma + 0.18);
+      return {
+        hit: true,
+        targetId: bestTarget.id,
+        targetName: bestTarget.name,
+        damageDealt: chipDmg,
+        comboStep: nextStep,
+        targetDefeated: false,
+        wasDecoy: false,
+        wasCountered: false,
+        wasShieldBlocked: false,
+        wasGuardBlocked: true,
+        wasGuardBroken: false,
+        chargeTier: chargeInfo.tier,
+        hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8 * bestTarget.scale, z: bestTarget.pos.z },
+        bannerOverride: `${bestTarget.name} RAISED GUARD — COUNTER INCOMING!`,
+      };
+    }
+  }
+
+  const isFinisher = nextStep >= 3;
+  const webbedBonus = bestTarget.webbedTimer > 0 ? 1.28 : 1.0;
+  const strikeMult =
+    chargeInfo.tier === 'quick-tap'
+      ? getComboStepMultiplier(nextStep)
+      : chargeInfo.damageMult;
+
+  const rawDamage = bestTarget.isDecoy
+    ? bestTarget.hp
+    : Math.round(meleeDamage * strikeMult * webbedBonus);
+
+  // Force Field absorption (Scarlet Witch / Doctor Doom / God Emperor Doom) — Guard Breaker shatters instantly!
+  if (bestTarget.forceFieldHp > 0 && bestTarget.forceFieldTimer > 0) {
+    if (chargeInfo.breaksGuard) {
+      bestTarget.forceFieldHp = 0;
+      bestTarget.forceFieldTimer = 0;
+      guardBroken = true;
+    } else {
+      const shieldDmg = Math.max(10, Math.round(rawDamage * 0.85));
+      bestTarget.forceFieldHp = Math.max(0, bestTarget.forceFieldHp - shieldDmg);
+      bestTarget.hitFlashTimer = 0.2;
+      const broken = bestTarget.forceFieldHp <= 0;
+      if (broken) {
+        bestTarget.forceFieldTimer = 0;
+        bestTarget.aiState = 'staggered';
+        bestTarget.aiTimer = 0.85;
+      }
+      return {
+        hit: true,
+        targetId: bestTarget.id,
+        targetName: bestTarget.name,
+        damageDealt: Math.round(rawDamage * 0.25),
+        comboStep: nextStep,
+        targetDefeated: false,
+        wasDecoy: false,
+        wasCountered: false,
+        wasShieldBlocked: true,
+        wasGuardBlocked: false,
+        wasGuardBroken: broken,
+        chargeTier: chargeInfo.tier,
+        hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8 * bestTarget.scale, z: bestTarget.pos.z },
+        bannerOverride: broken
+          ? `${bestTarget.name}'S FORCE FIELD SHATTERED!`
+          : `${bestTarget.name}'S FORCE FIELD BLOCKED HIT!`,
+      };
+    }
+  }
+
+  // Apply gentle defense reduction on bosses above LV 1 base (Guard Breaker pierces defense!)
   const defenseMult =
-    bestTarget.isDecoy || bestTarget.webbedTimer > 0
+    bestTarget.isDecoy || bestTarget.webbedTimer > 0 || chargeInfo.breaksGuard
       ? 1.0
       : bestTarget.kind === 'doom' && meleeDamage > 14
         ? 1 - bestTarget.defense * 0.45
@@ -864,7 +1010,7 @@ export function performPlayerMeleeAttack(
   const damage = bestTarget.isDecoy ? bestTarget.hp : Math.max(1, Math.round(rawDamage * defenseMult));
 
   bestTarget.hp = Math.max(0, bestTarget.hp - damage);
-  bestTarget.hitFlashTimer = 0.24;
+  bestTarget.hitFlashTimer = chargeInfo.breaksGuard ? 0.36 : 0.24;
 
   // World Breaker Hulk Rage increases when taking melee hits!
   if (bestTarget.bossId === 'world-breaker-hulk' && bestTarget.kind === 'doom') {
@@ -881,17 +1027,33 @@ export function performPlayerMeleeAttack(
 
   const kbDirX = dx / dist;
   const kbDirZ = dz / dist;
-  const kbResist = bestTarget.scale > 1.3 ? 0.35 : 1.0;
-  const kbSpeed = (isFinisher ? 16 : 8) * kbResist;
+  const kbResist = bestTarget.scale > 1.3 ? 0.42 : 1.0;
+  const kbSpeed =
+    (chargeInfo.tier === 'super-power-punch'
+      ? 26
+      : chargeInfo.tier === 'partial-heavy'
+        ? 18
+        : isFinisher
+          ? 14
+          : 7) * kbResist;
   bestTarget.vel.x = kbDirX * kbSpeed;
   bestTarget.vel.z = kbDirZ * kbSpeed;
-  if (nextStep === 4 && !bestTarget.isGrounded) {
+  if (chargeInfo.tier === 'super-power-punch') {
+    bestTarget.vel.y = 8.5 * kbResist;
+  } else if (nextStep === 4 && !bestTarget.isGrounded) {
     bestTarget.vel.y = 6.5 * kbResist;
   }
 
-  if (bestTarget.webbedTimer <= 0 && (isFinisher || bestTarget.kind !== 'doom')) {
+  // Anti-Stunlock Rule: Normal basic combo hits NEVER permanently stunlock main bosses!
+  // Only minions/witches OR a full 3.0s Guard Breaker Super Power Punch stagger bosses.
+  if (
+    bestTarget.webbedTimer <= 0 &&
+    (chargeInfo.breaksGuard || bestTarget.kind !== 'doom')
+  ) {
     bestTarget.aiState = 'staggered';
-    bestTarget.aiTimer = meleeStaggerSec * Math.max(0.5, bestTarget.webResist);
+    bestTarget.aiTimer = chargeInfo.breaksGuard
+      ? 0.9
+      : meleeStaggerSec * Math.max(0.5, bestTarget.webResist);
     bestTarget.attackChargeNorm = 0;
   }
 
@@ -906,7 +1068,18 @@ export function performPlayerMeleeAttack(
     }
   }
 
-  player.cameraTrauma = Math.min(1, player.cameraTrauma + (isFinisher ? 0.26 : 0.14));
+  player.cameraTrauma = Math.min(
+    1,
+    player.cameraTrauma + (chargeInfo.breaksGuard ? 0.45 : isFinisher ? 0.24 : 0.12),
+  );
+
+  const bannerOverride = bestTarget.isDecoy
+    ? 'ILLUSION CLONE SHATTERED INTO GREEN SMOKE!'
+    : guardBroken
+      ? `GUARD BREAKER! ${bestTarget.name}'S DEFENSE SHATTERED! (-${damage})`
+      : chargeInfo.tier === 'super-power-punch'
+        ? `SUPER POWER PUNCH! (-${damage} DMG)`
+        : undefined;
 
   return {
     hit: true,
@@ -918,8 +1091,11 @@ export function performPlayerMeleeAttack(
     wasDecoy: bestTarget.isDecoy,
     wasCountered: false,
     wasShieldBlocked: false,
+    wasGuardBlocked: false,
+    wasGuardBroken: guardBroken,
+    chargeTier: chargeInfo.tier,
     hitPos: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.8 * bestTarget.scale, z: bestTarget.pos.z },
-    bannerOverride: bestTarget.isDecoy ? 'ILLUSION CLONE SHATTERED INTO GREEN SMOKE!' : undefined,
+    bannerOverride,
   };
 }
 
@@ -2243,6 +2419,14 @@ export function stepCombatSimulation(
     }
     if (v.counterStanceTimer > 0) v.counterStanceTimer = Math.max(0, v.counterStanceTimer - dt);
     if (v.smokeConcealTimer > 0) v.smokeConcealTimer = Math.max(0, v.smokeConcealTimer - dt);
+    if (v.blockCooldownTimer > 0) v.blockCooldownTimer = Math.max(0, v.blockCooldownTimer - dt);
+    if (v.counterTelegraphTimer > 0) v.counterTelegraphTimer = Math.max(0, v.counterTelegraphTimer - dt);
+    if (v.consecutiveHitResetTimer > 0) {
+      v.consecutiveHitResetTimer = Math.max(0, v.consecutiveHitResetTimer - dt);
+      if (v.consecutiveHitResetTimer === 0) {
+        v.consecutiveMeleeHits = 0;
+      }
+    }
 
     // World Breaker Hulk passive combat Rage buildup!
     if (v.bossId === 'world-breaker-hulk' && v.kind === 'doom') {
@@ -2310,6 +2494,7 @@ export function stepCombatSimulation(
           continue;
         }
       }
+      const prevWebbed = v.webbedTimer;
       v.webbedTimer = Math.max(0, v.webbedTimer - dt);
       v.attackChargeNorm = 0;
       v.vel.x *= Math.exp(-7 * dt);
@@ -2322,6 +2507,12 @@ export function stepCombatSimulation(
         v.pos.y = surfaceY;
         v.vel.y = 0;
         v.isGrounded = true;
+      }
+      if (prevWebbed > 0 && v.webbedTimer <= 0) {
+        // Web-Trap Break-Out: snap burst and immediately resume aggressive pursuit!
+        combat.blinkEvents.push({ pos: { x: v.pos.x, y: v.pos.y + 1.5, z: v.pos.z }, color: '#e0f2fe' });
+        v.aiState = v.canFly && !v.isGrounded ? 'hover-strafe' : 'ground-stalk';
+        v.aiTimer = 0.45;
       }
       continue;
     }
@@ -2432,6 +2623,56 @@ export function stepCombatSimulation(
         v.pos.y = surfaceY;
         v.vel.y = 0;
         v.isGrounded = true;
+      }
+    } else if (v.aiState === 'block-stance') {
+      // Hardcore Anti-Stunlock Raised Defensive Guard Stance (0.4s -> telegraphed Counter-Strike)
+      v.attackChargeNorm = 0.65;
+      v.vel.x *= Math.exp(-10 * dt);
+      v.vel.z *= Math.exp(-10 * dt);
+      if (wantGrounded) {
+        v.pos.y = surfaceY;
+        v.vel.y = 0;
+        v.isGrounded = true;
+      }
+    } else if (v.aiState === 'counter-strike') {
+      // 0.45s Telegraphed Counter-Strike (first 0.24s red/orange telegraph, dodgeable with SPACE!)
+      v.attackChargeNorm = 0.96;
+      const lunging = v.aiTimer <= 0.24;
+      const lungeSpeed = lunging ? Math.max(12, v.walkSpeed * 1.45) : 0;
+      v.vel.x = toPlayerX * lungeSpeed;
+      v.vel.z = toPlayerZ * lungeSpeed;
+      v.pos.x += v.vel.x * dt;
+      v.pos.z += v.vel.z * dt;
+      if (wantGrounded) {
+        v.pos.y = resolveBossSurfaceY(v.pos.x, v.pos.z, v.pos.y, buildings, combat.battleworldColliders);
+        v.vel.y = 0;
+        v.isGrounded = true;
+      } else {
+        v.vel.y = (player.pos.y + 0.8 - v.pos.y) * 5.0;
+        v.pos.y = Math.max(surfaceY + 1.4, v.pos.y + v.vel.y * dt);
+      }
+      if (lunging) {
+        v.stridePhase += dt * 11;
+      }
+      if (!v.attackFired && v.aiTimer <= 0.18) {
+        v.attackFired = true;
+        events.arcaneCastCount++;
+        const counterReach = 5.6 + v.scale * 1.45;
+        if (horizDist <= counterReach && Math.abs(player.pos.y - v.pos.y) <= 3.8) {
+          const counterDmg = Math.round(v.primaryDmg * 1.15);
+          const landed = dealDirectBossHit(
+            player,
+            events,
+            counterDmg,
+            `${v.name}'s Counter-Strike`,
+            toPlayerX * (16 + v.scale * 3.5),
+            9.0,
+            toPlayerZ * (16 + v.scale * 3.5),
+          );
+          if (landed) {
+            events.bannerText = `${v.name} COUNTER-STRUCK YOU! (-${counterDmg} HP)`;
+          }
+        }
       }
     } else if (v.aiState === 'counter-stance') {
       // Red Skull Tactical Parry/Counter Stance!
@@ -2877,15 +3118,26 @@ export function stepCombatSimulation(
     }
 
     if (v.aiTimer <= 0) {
-      const next = pickBossNextAction(v, combat, horizDist, wantGrounded, simTime);
-      v.aiState = next.state;
-      v.aiTimer = next.duration;
-      v.activeAttackLabel = next.label;
-      v.attackFired = false;
-      v.attackChargeNorm = 0;
-      v.leapAirborne = false;
-      if (next.state === 'hover-strafe' && Math.sin(simTime * 3.1 + v.hoverPhase) > 0.2) {
-        v.strafeDir = v.strafeDir === 1 ? -1 : 1;
+      if (v.aiState === 'block-stance') {
+        // Raised guard ALWAYS flows into a 0.45s telegraphed counter-strike!
+        v.aiState = 'counter-strike';
+        v.aiTimer = 0.45;
+        v.activeAttackLabel = 'COUNTER-STRIKE';
+        v.attackFired = false;
+        v.attackChargeNorm = 0.96;
+        v.counterTelegraphTimer = 0.28;
+        v.leapAirborne = false;
+      } else {
+        const next = pickBossNextAction(v, combat, horizDist, wantGrounded, simTime);
+        v.aiState = next.state;
+        v.aiTimer = next.duration;
+        v.activeAttackLabel = next.label;
+        v.attackFired = false;
+        v.attackChargeNorm = 0;
+        v.leapAirborne = false;
+        if (next.state === 'hover-strafe' && Math.sin(simTime * 3.1 + v.hoverPhase) > 0.2) {
+          v.strafeDir = v.strafeDir === 1 ? -1 : 1;
+        }
       }
     }
   }

@@ -77,7 +77,7 @@ export interface CityVisuals {
   group: THREE.Group;
   chunks: SpatialChunk[];
   pbr: DhakaPbrTextureSet;
-  updateMetroTrains: (dt: number, simTime: number) => void;
+  updateMetroTrains: (dt: number, simTime: number, playerZ?: number) => void;
   getTrainWorldPositions: () => TrainPositionSample[];
   getTrainColliders: () => TrainCollider[];
   getLiveTrainMapPoints: () => LiveTrainMapPoint[];
@@ -99,6 +99,9 @@ export interface CityVisuals {
 interface AutonomousTrainState {
   id: string;
   mesh: THREE.Group;
+  shadowMeshes: THREE.Mesh[];
+  castingShadow: boolean;
+  coreLoopOnly: boolean;
   trackOffset: number; // -2.6m West (Northbound), +2.6m East (Southbound)
   z: number;
   dir: -1 | 1; // -1 = Northbound, +1 = Southbound
@@ -1316,46 +1319,193 @@ export function buildCityScene(
     });
   }
 
-  // --- 9. Authentic High-Speed Autonomous 6-Coach Dhaka Metro Rail Trains (MRT-6, ZERO Z-Fighting!) ---
+  // --- 9. Authentic High-Speed Autonomous 6-Coach Dhaka Metro Rail Trains (MRT-6, AAA Brushed Stainless Steel PBR!) ---
+  const createBrushedSteelTrainTexture = (aniso: number): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#eef3f7');
+    grad.addColorStop(0.28, '#dbe2e9');
+    grad.addColorStop(0.55, '#cfd8e1');
+    grad.addColorStop(0.84, '#bfc9d3');
+    grad.addColorStop(1, '#a9b4bf');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle horizontal brushed stainless-steel grain & panel seams
+    const rng = seeded(60619);
+    for (let y = 0; y < 256; y += 2) {
+      const a = 0.025 + rng() * 0.04;
+      ctx.fillStyle = rng() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(38,48,60,${a})`;
+      ctx.fillRect(0, y, 512, 1);
+    }
+    ctx.strokeStyle = 'rgba(42,52,64,0.22)';
+    ctx.lineWidth = 2;
+    for (let x = 64; x < 512; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 256);
+      ctx.stroke();
+    }
+    // Crisp lower stainless-steel beltline crease
+    ctx.fillStyle = 'rgba(42,52,64,0.16)';
+    ctx.fillRect(0, 178, 512, 3);
+    ctx.fillStyle = 'rgba(255,255,255,0.24)';
+    ctx.fillRect(0, 181, 512, 2);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.generateMipmaps = true;
+    tex.anisotropy = Math.min(4, aniso);
+    return tex;
+  };
+
+  const createMetroWindowInteriorTexture = (aniso: number): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    // Warm overhead cabin ceiling light fading down toward seats
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, '#fff7dc');
+    grad.addColorStop(0.25, '#ffe6ad');
+    grad.addColorStop(0.68, '#d4a668');
+    grad.addColorStop(1, '#6f5132');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 128);
+
+    // Subtle interior stainless grab-poles & passenger silhouettes
+    ctx.fillStyle = 'rgba(35,28,22,0.42)';
+    ctx.fillRect(78, 12, 6, 116);
+    ctx.fillRect(172, 12, 6, 116);
+    ctx.fillStyle = 'rgba(32,26,22,0.52)';
+    ctx.beginPath();
+    ctx.arc(118, 66, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(102, 80, 32, 48);
+    ctx.beginPath();
+    ctx.arc(205, 70, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(190, 84, 30, 44);
+    // Crisp dark rubber window bezel frame
+    ctx.strokeStyle = '#121820';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, 246, 118);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = true;
+    tex.anisotropy = Math.min(4, aniso);
+    return tex;
+  };
+
+  const createTrackLightSpillTexture = (): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 256, 0);
+    grad.addColorStop(0, 'rgba(255, 206, 128, 0.0)');
+    grad.addColorStop(0.22, 'rgba(255, 214, 142, 0.55)');
+    grad.addColorStop(0.36, 'rgba(255, 224, 168, 0.22)');
+    grad.addColorStop(0.5, 'rgba(255, 224, 168, 0.05)');
+    grad.addColorStop(0.64, 'rgba(255, 224, 168, 0.22)');
+    grad.addColorStop(0.78, 'rgba(255, 214, 142, 0.55)');
+    grad.addColorStop(1, 'rgba(255, 206, 128, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 128);
+    // Subtle window-bay banding along length
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let y = 0; y < 128; y += 16) {
+      ctx.fillRect(0, y, 256, 5);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 6);
+    tex.generateMipmaps = true;
+    return tex;
+  };
+
+  const trainSteelTex = trackTex(createBrushedSteelTrainTexture(maxAnisotropy));
+  const trainWinInteriorTex = trackTex(createMetroWindowInteriorTexture(maxAnisotropy));
+  const trackLightSpillTex = trackTex(createTrackLightSpillTexture());
+
   const trainWinMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x162533,
-      emissive: 0xffe3a8,
-      emissiveIntensity: 0.22,
-      roughness: 0.14,
-      metalness: 0.58,
-      envMapIntensity: 1.15,
+      color: 0x13222e,
+      emissive: 0xffe4ad,
+      emissiveMap: trainWinInteriorTex,
+      emissiveIntensity: 0.0, // Dark reflective tinted glass in Daytime; warm glowing cabin at Night!
+      roughness: 0.12,
+      metalness: 0.68,
+      envMapIntensity: 1.32,
     }),
   );
   const cabGlassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x7cb9cf,
+      color: 0x223846,
       emissive: 0x1d3b47,
-      emissiveIntensity: 0.12,
-      roughness: 0.10,
-      metalness: 0.36,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.08,
+      roughness: 0.09,
+      metalness: 0.45,
+      envMapIntensity: 1.25,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.56,
     }),
   );
+  // Brushed Stainless Steel Coach Fuselage matching Daytime & Nighttime MRT-6 Reference Images!
   const trainWhiteBodyMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf1f4f8, roughness: 0.22, metalness: 0.24, envMapIntensity: 1.05 }),
+    new THREE.MeshStandardMaterial({
+      color: 0xe6ebf0,
+      map: trainSteelTex,
+      roughness: 0.26,
+      metalness: 0.45,
+      envMapIntensity: 1.22,
+    }),
+  );
+  // Clean crisp white front/rear cab mask lower nose
+  const trainCabWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4f7fa,
+      roughness: 0.22,
+      metalness: 0.18,
+      envMapIntensity: 1.08,
+    }),
   );
   const trainRoofCrownMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xd7dfe7, roughness: 0.34, metalness: 0.28, envMapIntensity: 0.95 }),
+    new THREE.MeshStandardMaterial({ color: 0xcbd5df, roughness: 0.34, metalness: 0.38, envMapIntensity: 1.0 }),
   );
   const trainHvacMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xb7c1cc, roughness: 0.38, metalness: 0.40, envMapIntensity: 0.95 }),
+    new THREE.MeshStandardMaterial({ color: 0xb2bcc7, roughness: 0.36, metalness: 0.46, envMapIntensity: 1.0 }),
   );
   const trainEmeraldMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x0a7641, roughness: 0.24, metalness: 0.18, envMapIntensity: 1.0 }),
+    new THREE.MeshStandardMaterial({ color: 0x006a4e, roughness: 0.24, metalness: 0.18, envMapIntensity: 1.05 }),
   );
   const trainCrimsonMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xcc1d28, roughness: 0.24, metalness: 0.16, envMapIntensity: 1.0 }),
+    new THREE.MeshStandardMaterial({ color: 0xd9262e, roughness: 0.24, metalness: 0.16, envMapIntensity: 1.05 }),
   );
   const trainBlackTrimMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.90, metalness: 0.06, envMapIntensity: 0.25 }),
+    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.88, metalness: 0.08, envMapIntensity: 0.25 }),
+  );
+  const pantographMetalMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x5c6670, roughness: 0.35, metalness: 0.72, envMapIntensity: 1.0 }),
+  );
+  const trackLightSpillMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: trackLightSpillTex,
+      color: 0xffd28a,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
   );
   const driverShirtMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.72 }),
@@ -1393,8 +1543,18 @@ export function buildCityScene(
     }),
   );
   const metroBeamMeshes: THREE.Mesh[] = [];
+  const trainLightSpillMeshes: THREE.Mesh[] = [];
+  const trackLightSpillGeo = trackGeo(new THREE.PlaneGeometry(5.8, TRAIN_HALF_LEN * 2.02));
+  trackLightSpillGeo.rotateX(-Math.PI / 2);
 
-  const buildAuthentic6CoachMetroTrain = (initialDir: -1 | 1): THREE.Group => {
+  // Shared rooftop pantograph geometries (mounted on cars 2 & 5 like Reference Images 1 & 2!)
+  const pantoBaseGeo = trackGeo(new THREE.BoxGeometry(1.42, 0.14, 1.15));
+  const pantoArmGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.08, 1.75));
+  const pantoShoeGeo = trackGeo(new THREE.BoxGeometry(1.68, 0.07, 0.14));
+
+  const buildAuthentic6CoachMetroTrain = (
+    initialDir: -1 | 1,
+  ): { train: THREE.Group; shadowMeshes: THREE.Mesh[] } => {
     const train = new THREE.Group();
     const numCars = TRAIN_NUM_CARS;
     const carLen = TRAIN_CAR_LEN;
@@ -1446,13 +1606,34 @@ export function buildCityScene(
       crown.position.set(0, 3.75, cz);
       train.add(crown);
 
-      // 6. Twin evenly spaced gray rooftop HVAC units per coach [3.82..4.14] (Reference 1!)
+      // 6. Twin evenly spaced gray rooftop HVAC units per coach [3.82..4.14] (Reference 1 & 2!)
       for (const acOffset of [-3.9, 3.9]) {
         const ac = new THREE.Mesh(roofAcGeo, trainHvacMat);
         ac.position.set(0, 3.98, cz + acOffset);
         const louver = new THREE.Mesh(roofAcLouverGeo, darkConcreteMat);
         louver.position.set(0, 4.16, cz + acOffset);
         train.add(ac, louver);
+      }
+
+      // Rooftop scissor pantographs on cars 2 & 5 contacting overhead catenary wire!
+      if (c === 1 || c === 4) {
+        const pBase = new THREE.Mesh(pantoBaseGeo, pantographMetalMat);
+        pBase.position.set(0, 3.88, cz);
+        const pLowerL = new THREE.Mesh(pantoArmGeo, pantographMetalMat);
+        pLowerL.position.set(-0.34, 4.25, cz - 0.35);
+        pLowerL.rotation.x = 0.46;
+        const pLowerR = new THREE.Mesh(pantoArmGeo, pantographMetalMat);
+        pLowerR.position.set(0.34, 4.25, cz - 0.35);
+        pLowerR.rotation.x = 0.46;
+        const pUpperL = new THREE.Mesh(pantoArmGeo, pantographMetalMat);
+        pUpperL.position.set(-0.28, 4.78, cz - 0.32);
+        pUpperL.rotation.x = -0.46;
+        const pUpperR = new THREE.Mesh(pantoArmGeo, pantographMetalMat);
+        pUpperR.position.set(0.28, 4.78, cz - 0.32);
+        pUpperR.rotation.x = -0.46;
+        const pShoe = new THREE.Mesh(pantoShoeGeo, pantographMetalMat);
+        pShoe.position.set(0, 5.14, cz + 0.22);
+        train.add(pBase, pLowerL, pLowerR, pUpperL, pUpperR, pShoe);
       }
 
       // Articulated black gangway bellow between coaches
@@ -1515,7 +1696,7 @@ export function buildCityScene(
       upperFrame.position.set(0, 2.82, endZ - endSign * 0.02);
       train.add(upperFrame);
 
-      const lowerNose = new THREE.Mesh(whiteLowerNoseGeo, trainWhiteBodyMat);
+      const lowerNose = new THREE.Mesh(whiteLowerNoseGeo, trainCabWhiteMat);
       lowerNose.position.set(0, 1.36, endZ - endSign * 0.02);
       train.add(lowerNose);
 
@@ -1598,23 +1779,42 @@ export function buildCityScene(
       }
     }
 
+    // Nighttime subtle warm track-bed light spill alongside cars (0 PointLights!)
+    const lightSpill = new THREE.Mesh(trackLightSpillGeo, trackLightSpillMat);
+    lightSpill.position.set(0, 0.06, 0);
+    lightSpill.renderOrder = 3;
+    lightSpill.visible = false;
+    train.add(lightSpill);
+    trainLightSpillMeshes.push(lightSpill);
+
+    const shadowMeshes: THREE.Mesh[] = [];
     train.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mat = obj.material;
       if (mat instanceof THREE.MeshStandardMaterial && !mat.transparent) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+        shadowMeshes.push(obj);
       }
     });
 
-    return train;
+    return { train, shadowMeshes };
   };
 
   let activeStations: MetroStation[] = getUnlockedStations(0);
+  const builtNb1 = buildAuthentic6CoachMetroTrain(-1);
+  const builtSb1 = buildAuthentic6CoachMetroTrain(1);
+  const builtNb2 = buildAuthentic6CoachMetroTrain(-1);
+
+  // 3 high-frequency 6-car MRT-6 trains spaced across central Mirpur 10 <-> Shewrapara <-> Agargaon <-> Bijoy Sarani
+  // so an authentic train passes the central viaduct every ~20–25 seconds!
   const trainStates: AutonomousTrainState[] = [
     {
       id: 'mrt6-nb-1',
-      mesh: buildAuthentic6CoachMetroTrain(-1),
+      mesh: builtNb1.train,
+      shadowMeshes: builtNb1.shadowMeshes,
+      castingShadow: true,
+      coreLoopOnly: true,
       trackOffset: -2.6, // West track (Northbound toward Uttara North)
       z: 145,
       dir: -1,
@@ -1629,7 +1829,10 @@ export function buildCityScene(
     },
     {
       id: 'mrt6-sb-1',
-      mesh: buildAuthentic6CoachMetroTrain(1),
+      mesh: builtSb1.train,
+      shadowMeshes: builtSb1.shadowMeshes,
+      castingShadow: true,
+      coreLoopOnly: true,
       trackOffset: 2.6, // East track (Southbound toward Motijheel)
       z: -190,
       dir: 1,
@@ -1644,9 +1847,12 @@ export function buildCityScene(
     },
     {
       id: 'mrt6-nb-2',
-      mesh: buildAuthentic6CoachMetroTrain(-1),
+      mesh: builtNb2.train,
+      shadowMeshes: builtNb2.shadowMeshes,
+      castingShadow: true,
+      coreLoopOnly: false,
       trackOffset: -2.6, // Second Northbound express near Agargaon
-      z: 1520,
+      z: 690,
       dir: -1,
       speed: 35,
       maxSpeed: 40,
@@ -1719,14 +1925,18 @@ export function buildCityScene(
     return { stoppedNow: false, speed: 0 };
   };
 
-  const updateMetroTrains = (dt: number, simTime: number): void => {
+  const updateMetroTrains = (dt: number, simTime: number, playerZ = 0): void => {
     const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
     metroBeamMat.uniforms.uTime.value = simTime;
-    const minStZ = activeStations[0]?.z ?? -1945;
-    const maxStZ = activeStations[activeStations.length - 1]?.z ?? 2725;
+    const fullMinStZ = activeStations[0]?.z ?? -1945;
+    const fullMaxStZ = activeStations[activeStations.length - 1]?.z ?? 2725;
 
     for (let i = 0; i < trainStates.length; i++) {
       const tr = trainStates[i];
+      // Core trains patrol Mirpur 10 (-960) <-> Shewrapara (0) <-> Agargaon (+680) <-> Bijoy Sarani (+1040)
+      // ensuring reliable ~20–25s train frequency in the central playable corridor!
+      const minStZ = tr.coreLoopOnly ? Math.max(fullMinStZ, -960) : fullMinStZ;
+      const maxStZ = tr.coreLoopOnly ? Math.min(fullMaxStZ, 1040) : fullMaxStZ;
 
       if (tr.heroBrakedThisFrame) {
         // Actively braced or pushed by player: stay cleanly at 0 km/h when stopped, push along track if W held, or decelerate smoothly
@@ -1751,6 +1961,7 @@ export function buildCityScene(
         let nextStation: MetroStation | null = null;
         for (let s = 0; s < activeStations.length; s++) {
           const st = activeStations[s];
+          if (st.z < minStZ - 10 || st.z > maxStZ + 10) continue;
           if (st.id === tr.lastStationId) continue;
           const dz = (st.z - tr.z) * tr.dir;
           if (dz >= -8 && dz < distToNextStation) {
@@ -1765,7 +1976,7 @@ export function buildCityScene(
           if (distToNextStation <= 4.5) {
             tr.z = nextStation.z;
             tr.speed = 0;
-            tr.dwellTimer = 4.4;
+            tr.dwellTimer = 3.2;
             tr.lastStationId = nextStation.id;
             if (tr.dir < 0 && nextStation.z <= minStZ + 10) {
               tr.dir = 1;
@@ -1776,7 +1987,7 @@ export function buildCityScene(
             }
           }
         } else {
-          tr.speed = Math.min(tr.maxSpeed, tr.speed + 16.5 * safeDt);
+          tr.speed = Math.min(tr.maxSpeed, tr.speed + 18.0 * safeDt);
           if (tr.speed > 12) {
             tr.stopRewarded = false;
           }
@@ -1793,10 +2004,21 @@ export function buildCityScene(
         tr.z = minStZ;
         tr.dir = 1;
         tr.trackOffset = 2.6;
+        tr.lastStationId = '';
       } else if (tr.z > maxStZ + 20) {
         tr.z = maxStZ;
         tr.dir = -1;
         tr.trackOffset = -2.6;
+        tr.lastStationId = '';
+      }
+
+      // 60 FPS shadow-distance guard: disable shadow casting on distant trains beyond 220m!
+      const shouldCastShadow = Math.abs(tr.z - playerZ) <= 220;
+      if (shouldCastShadow !== tr.castingShadow) {
+        tr.castingShadow = shouldCastShadow;
+        for (let m = 0; m < tr.shadowMeshes.length; m++) {
+          tr.shadowMeshes[m].castShadow = shouldCastShadow;
+        }
       }
 
       const cx = getCorridorCenterX(tr.z);
@@ -2929,7 +3151,12 @@ export function buildCityScene(
       aviationBeaconMesh.visible = showNightAccents;
     }
     if (showNightAccents) syncNightAccentsWithChunks();
-    trainWinMat.emissiveIntensity = preset.isNight ? 1.25 : preset.id === 'sunset' ? 0.62 : 0.0;
+    trainWinMat.emissiveIntensity = preset.isNight ? 1.42 : preset.id === 'sunset' ? 0.68 : 0.0;
+    const spillOpacity = preset.isNight ? 0.36 : preset.id === 'sunset' ? 0.14 : 0.0;
+    trackLightSpillMat.opacity = spillOpacity;
+    for (let s = 0; s < trainLightSpillMeshes.length; s++) {
+      trainLightSpillMeshes[s].visible = spillOpacity > 0.01;
+    }
     stationGlassMat.emissiveIntensity = preset.isNight ? 0.92 : preset.id === 'sunset' ? 0.44 : 0.0;
     bulbMat.color.setHex(preset.isNight ? 0xffe28a : preset.id === 'sunset' ? 0xffd280 : 0xc4ccd4);
     cloudMat.color.setHex(preset.isNight ? 0x1e2c4d : preset.id === 'sunset' ? 0xffcfb3 : 0xffffff);

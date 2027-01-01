@@ -162,7 +162,8 @@ export class CombatVisualSystem {
           v.aiState === 'ground-melee' || v.aiState === 'grab-throw'
             ? Math.sin(castRaise * Math.PI) * 1.45
             : 0;
-        const isCounterGuard = v.aiState === 'counter-stance';
+        const isCounterGuard = v.aiState === 'counter-stance' || v.aiState === 'block-stance';
+        const isCounterStrike = v.aiState === 'counter-strike';
         const isTelekinesis = v.aiState === 'telekinetic-lift';
         const isSelfRepair = v.aiState === 'self-repair';
         const walkArmSwing = v.isGrounded
@@ -170,9 +171,15 @@ export class CombatVisualSystem {
           : 0;
 
         if (isCounterGuard) {
-          // Red Skull defensive parry stance: both arms raised tightly across chest
-          rig.leftArm.rotation.set(-1.15, 0.4, 0.35);
-          rig.rightArm.rotation.set(-1.15, -0.4, -0.35);
+          // Defensive block/parry guard stance: both forearms crossed high across chest
+          rig.leftArm.rotation.set(-1.25, 0.45, 0.42);
+          rig.rightArm.rotation.set(-1.25, -0.45, -0.42);
+        } else if (isCounterStrike) {
+          // Telegraphed counter-strike: wind up then explosive counter lunge slash!
+          const strikeProgress = Math.max(0, Math.min(1, 1 - v.aiTimer / 0.45));
+          const lungeArc = strikeProgress < 0.48 ? -0.45 : Math.sin(((strikeProgress - 0.48) / 0.52) * Math.PI) * 1.9;
+          rig.rightArm.rotation.set(-0.55 - lungeArc, -0.25, 0.34);
+          rig.leftArm.rotation.set(-0.85 + lungeArc * 0.4, 0.25, -0.32);
         } else if (isTelekinesis) {
           // Scarlet Witch outstretched twin-palm telekinetic lift pose!
           rig.leftArm.rotation.set(-1.35, 0.18, -0.25);
@@ -213,7 +220,7 @@ export class CombatVisualSystem {
         const flamePulse =
           0.72 +
           castRaise * 1.15 +
-          (isTelekinesis || isSelfRepair ? 0.55 : 0) +
+          (isTelekinesis || isSelfRepair || isCounterStrike ? 0.6 : 0) +
           Math.sin(simTime * 16 + v.hoverPhase) * 0.16;
         rig.magicFlame.visible = true;
         rig.magicFlame.scale.setScalar(flamePulse);
@@ -225,12 +232,18 @@ export class CombatVisualSystem {
         }
       }
 
-      // Impact hit-flash, Hulk rage gamma glow, Ultron self-repair crimson pulse, Red Skull counter sheen, Mysterio smoke fade
+      // Impact hit-flash, Block-stance metallic sheen, Counter-strike crimson telegraph, Hulk rage, Ultron repair
       for (let mIdx = 0; mIdx < rig.hitMaterials.length; mIdx++) {
         const mat = rig.hitMaterials[mIdx];
         if (v.hitFlashTimer > 0) {
           mat.emissive.setHex(0xffffff);
           mat.emissiveIntensity = Math.min(0.75, v.hitFlashTimer * 3.2);
+        } else if (v.aiState === 'counter-strike') {
+          mat.emissive.setHex(0xff3b1f);
+          mat.emissiveIntensity = 0.45 + Math.sin(simTime * 28) * 0.22;
+        } else if (v.aiState === 'block-stance') {
+          mat.emissive.setHex(0xfbbf24);
+          mat.emissiveIntensity = 0.36;
         } else if (v.aiState === 'self-repair') {
           mat.emissive.setHex(0xff2244);
           mat.emissiveIntensity = 0.28 + Math.sin(simTime * 18) * 0.16;

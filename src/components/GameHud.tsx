@@ -124,6 +124,41 @@ export function GameHud({
         />
       )}
 
+      {/* Minimal Kinetic Radial Charge Arc beside Center Crosshair (Hold L-Click 0.25s -> 3.0s MAX CHARGE) */}
+      {hud.meleeChargeNorm > 0.01 && (
+        <div
+          data-testid="melee-charge-meter"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center"
+        >
+          <svg width="64" height="64" viewBox="0 0 64 64" className="-rotate-90 drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]">
+            <circle
+              cx="32"
+              cy="32"
+              r="24"
+              fill="none"
+              stroke="rgba(255,255,255,0.18)"
+              strokeWidth="3.5"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="24"
+              fill="none"
+              stroke={hud.meleeChargeFull ? '#fbbf24' : '#38bdf8'}
+              strokeWidth={hud.meleeChargeFull ? '4.5' : '3.5'}
+              strokeLinecap="round"
+              strokeDasharray={150.8}
+              strokeDashoffset={150.8 * (1 - Math.min(1, hud.meleeChargeNorm))}
+            />
+          </svg>
+          {hud.meleeChargeFull && (
+            <span className="absolute -bottom-5 px-1.5 py-0.5 rounded bg-[#070b14]/90 border border-amber-400/75 text-[9px] font-mono font-black tracking-[0.14em] text-amber-300 whitespace-nowrap animate-pulse">
+              MAX PUNCH
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Subtle 3D Web-Swing Anchor Target Diamond */}
       {showAnchorReticle && (
         <div
@@ -756,7 +791,9 @@ export function GameHud({
                   : hud.wallClinging
                     ? 'WALL CLING'
                     : hud.inWater
-                      ? 'IN WATER'
+                      ? hud.waterMode === 'swimming'
+                        ? 'SWIMMING'
+                        : 'WADING'
                       : hud.knockbackActive
                         ? 'IMPACT'
                         : hud.swinging
