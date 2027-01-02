@@ -8,6 +8,8 @@ import type {
   SkyPresetId,
 } from './types';
 
+import { createLandmarkColliders } from './landmarkTower';
+
 export interface SkyPreset {
   id: SkyPresetId;
   name: string;
@@ -648,12 +650,18 @@ export function generateCityBuildings(): BuildingBox[] {
     }
   }
 
+  // Swap the spawn plot for the NYC skyscraper only after generation, so the rest of the
+  // city is laid out exactly as before. Slot 0 keeps other buildings' indices unchanged.
+  const [roof, ...tiers] = createLandmarkColliders();
+  buildings[0] = roof;
+  buildings.push(...tiers);
+
   cachedDhakaBuildings = buildings;
   return buildings;
 }
 
 // Spawn squarely on the 182m Shewrapara Skyscraper rooftop near the northeast edge overlooking Begum Rokeya Sarani!
-const SHEWRAPARA_START_POS = { x: -34, y: 182, z: 68 };
+const SHEWRAPARA_START_POS = { x: -37, y: 182, z: 71 };
 const SHEWRAPARA_START_YAW = Math.PI - 0.36; // Facing NNE across Begum Rokeya Sarani & Shewrapara Metro Station
 
 export const BUILTIN_COURSES: Record<Exclude<CourseId, 'custom'>, CourseDefinition> = {

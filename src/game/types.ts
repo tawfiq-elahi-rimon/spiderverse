@@ -123,6 +123,8 @@ export interface BuildingBox {
   height: number;
   /** Optional bottom elevation (defaults to 0) for hollow elevated structures like Metro station canopies & concourses. */
   baseY?: number;
+  /** Collider for a hand-built model; skipped by the procedural building renderer. */
+  landmark?: boolean;
   /** Optional Y-axis rotation in radians for corridor-aligned Metro station colliders. */
   rotY?: number;
   style: 'residential' | 'commercial' | 'glassTower' | 'metroStation' | 'metroPier';

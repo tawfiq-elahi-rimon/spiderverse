@@ -66,6 +66,13 @@ import {
   getVolumetricQualityFlags,
 } from './volumetricLight';
 
+import {
+  createLandmarkTower,
+  LANDMARK_TOTAL_HEIGHT,
+  LANDMARK_X,
+  LANDMARK_Z,
+} from './landmarkTower';
+
 export interface TrainPositionSample {
   x: number;
   y: number;
@@ -314,6 +321,16 @@ export function buildCityScene(
 
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
+
+  const landmarkChunk = getOrCreateChunk(LANDMARK_X, LANDMARK_Z);
+  expandChunkBounds(
+    landmarkChunk,
+    LANDMARK_X - 24, 0, LANDMARK_Z - 24,
+    LANDMARK_X + 24, LANDMARK_TOTAL_HEIGHT, LANDMARK_Z + 24,
+  );
+  const landmark = createLandmarkTower((mesh) => landmarkChunk.shadowCasters.push(mesh));
+  landmarkChunk.group.add(landmark.group);
+  disposables.push(landmark);
 
   // --- 1. Wide Dhaka Ground Plane (always visible global backdrop) ---
   const streetTex = trackTex(createStreetTexture(maxAnisotropy));
@@ -2244,7 +2261,7 @@ export function buildCityScene(
 
   const regularBuildings = buildings.filter(
     (b) => b.style !== 'metroStation' && b.style !== 'metroPier',
-  );
+  ).filter((b) => !b.landmark || b.id === 'shewrapara-spawn-plaza');
 
   // Per-chunk architectural instance collectors
   interface ChunkPropAccumulator {
@@ -2299,6 +2316,8 @@ export function buildCityScene(
 
   for (let i = 0; i < regularBuildings.length; i++) {
     const b = regularBuildings[i];
+    // Drawn by the landmark model. Kept in the list so later buildings keep their index.
+    if (b.landmark) continue;
     const ch = getOrCreateChunk(b.x, b.z);
     const acc = getChunkPropAcc(ch.key);
     const matIdx = selectFacadeSlotForBuilding(b, i);
@@ -3139,6 +3158,7 @@ export function buildCityScene(
   };
 
   const applyLightingMood = (preset: SkyPreset): void => {
+    landmark.applySky(preset.id);
     for (let i = 0; i < facadeMaterials.length; i++) {
       facadeMaterials[i].emissiveIntensity = computeFacadeEmissiveIntensity(i, preset.id);
     }
